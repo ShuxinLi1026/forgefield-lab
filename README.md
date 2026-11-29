@@ -1,55 +1,94 @@
-# 工业智能体复现 · 第一天
+# 工业智能体复现
 
-这个仓库从零实现两个本地工业助手。第一天的时序工具可以读取乱序 CSV，按时间排序，计算每一天的均值，生成可离线打开的交互图。参考项目为 `industrial-ai-agents`，对照提交为 `6dc8d1d7f6cba63a4855e8c4b9288a282a486957`。
+这是 `industrial-ai-agents` 的独立复现，参考提交为 `6dc8d1d7f6cba63a4855e8c4b9288a282a486957`。项目包含时序助手 ITISA、文档助手 IDOCA 和三厂合成数据生成器。两个助手各自启动，共用本地 Ollama。原项目版权和许可见 [LICENSE](LICENSE)。
 
-## 在这台电脑上重跑
+## 安装
 
-在 PowerShell 执行以下命令。终端会打印本次结果目录，每次自动分配一个新目录。
-
-```powershell
-Set-Location D:\WorkSpace\industrial-ai-agents-repro
-.\.venv\Scripts\industrial-series.exe fixtures/series.csv --columns x y
-```
-
-打开输出目录里的 `daily_means.html`，将鼠标移到数据点上查看数值。`daily_means.csv` 保存绘图所用的数据。`summary.json` 保存文件名、行列数、时间范围、列名、缺失数和描述统计。省略 `--columns` 会对全部数值列求均值，时间列使用其他名称时可加 `--time-column 列名`。
-
-## 先自己算一遍
-
-样本从 2025-01-01 00:00 起连续记录 72 小时，每小时一行，文件中的行序已经打乱。第一天的 `x` 是 0 至 23，均值等于 `(0 + 23) / 2 = 11.5`。每行的 `y` 都是 `x` 的两倍，所以每日均值也翻倍。
-
-| 日期 | x 的日均值 | y 的日均值 |
-|---|---:|---:|
-| 2025-01-01 | 11.5 | 23 |
-| 2025-01-02 | 35.5 | 71 |
-| 2025-01-03 | 59.5 | 119 |
-
-建议按这个顺序读代码。
-
-1. 打开[固定样本](fixtures/series.csv)和[标准答案](fixtures/expected.json)，先看日期和 `x` 列。
-2. 在[时序实现](src/industrial_agents/timeseries.py)里依次看 `load_csv`、`summarize`、`daily_means` 和 `write_daily_plot`。留意先解析时间再排序，以及计算均值时怎样排除文本列。
-3. 看[命令行入口](src/industrial_agents/cli.py)如何把前面的函数接起来。试着输入 `--columns pressure`，观察程序怎样指出样本里没有这个列。
-
-## 在新环境复现
-
-项目以 Python 3.11 为起点。已安装 uv 的电脑，在仓库目录运行以下命令即可按锁定版本安装。样本、测试和报表均可在本地运行。
+在项目目录用 uv 创建 Python 3.11 环境。Windows 实测为 Python 3.11.18。
 
 ```powershell
-uv sync --locked --python 3.11
+uv sync --locked --all-extras --python 3.11
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+也可只安装所需的 `--extra itisa`、`--extra idoca` 或 `--extra generator`。`--extra milvus-local` 安装可通过主机和端口连接的 Milvus Lite 服务。离线时序报表依赖包含在基础安装里，用 `uv sync --locked --python 3.11` 即可。
+
+本机已有项目虚拟环境和便携版 uv。PowerShell 找不到全局 `uv` 时，可以直接用 `.\.tools\uv.exe` 运行上面的安装命令。
+
+安装并启动 Ollama。若安装的是命令行版，在单独的 PowerShell 窗口运行下面两行。时序问答需要为工具说明和执行结果留出上下文，本次验收设为 8192。
+
+```powershell
+$env:OLLAMA_CONTEXT_LENGTH = '8192'
+ollama serve
+```
+
+在另一个窗口下载模型。
+
+```powershell
+ollama pull nomic-embed-text
+ollama pull qwen3:0.6b
+ollama pull qwen3:4b
+ollama list
+```
+
+Ollama 默认侦听 `127.0.0.1:11434`。系统代理拦截本机连接时，在每个启动应用的 PowerShell 窗口中指定本机地址例外。
+
+```powershell
+$env:NO_PROXY = 'localhost,127.0.0.1,::1'
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
+```
+
+## ITISA 时序助手
+
+```powershell
+$env:LITELLM_LOCAL_MODEL_COST_MAP = 'True'
+$env:ITISA_OLLAMA_REASONING_EFFORT = 'none'
+.\.venv\Scripts\industrial-itisa.exe --server_name 127.0.0.1 --server_port 7861 --ollama-model qwen3:4b
+```
+
+打开 [ITISA](http://127.0.0.1:7861)，上传 `fixtures/series.csv`，选择 `qwen3:4b`，发送 `Load the uploaded CSV using timestamp as the time column, then plot the daily mean of x at frequency D and give the HTML path.`。页面逐步显示模型执行的代码、工具输出和最终回答。图表以本地 HTML 路径交付，可用浏览器打开。样本的 `x` 日均值是 11.5、35.5、59.5。可选设置 `ITISA_OLLAMA_REASONING_EFFORT=none` 会通过 LiteLLM 向 Ollama 发送 `think:false`。
+
+```powershell
+.\.venv\Scripts\industrial-itisa.exe --no-ui --ollama-model qwen3:4b --query "Load fixtures/series.csv and plot the daily mean of x."
 .\.venv\Scripts\industrial-series.exe fixtures/series.csv --columns x y
 ```
 
-第一天验证环境为 Windows、Python 3.11.18、pandas 2.3.3、Plotly 6.9.0。可用 `--output-dir` 指定输出路径。如果里面已经有同名报表，命令会给出提示并保留已有文件。
+第一个命令用模型调度工具，第二个命令直接生成离线日均报表。可直接调用的工具覆盖读表和统计、按频率聚合、Pearson 相关性、Isolation Forest 异常检测和季节分解。智能体入口沿用参考版的 `itisa/data/` 和 `itisa/results/`，重复运行会覆盖同名文件。
 
-## 首日验收记录
+## IDOCA 文档助手
 
-| 验收项 | 实际结果 |
-|---|---|
-| 加载和计算 | 72 行、4 个测量列，排序后的范围为 2025-01-01 00:00 至 2025-01-03 23:00。两列共 6 个日均值均与手算一致 |
-| 对照参考项目 | 拷贝原版加载、聚合模块到临时目录，仅将工具注册装饰器替换为空操作，使用真实 pandas 和 Plotly。相同输入的形状、列名、时间范围、缺失统计、描述统计和图上 6 个点与复现版一致 |
-| 浏览器 | Chrome 158 在离线模式打开 HTML，从两个实际渲染的图层读回日期和全部 6 个值，页面无脚本错误 |
-| 自动测试 | 7 项通过，涵盖固定答案、自定义时间列、缺失值、无效时间或列名、生成完整报表、已有结果保留和默认目录重复运行。另在干净目录按锁文件重建虚拟环境，测试和命令行报表均再次通过 |
-| 文档与后续样本 | [两份虚构 SOP](fixtures/documents/) 分别写明 P-101 为 80°C、P-102 为 65°C。已准备同一份 A 的 PDF、PNG 和一张空白图。[演示事件](fixtures/events/)提供一次明确的事件 ID 关联和一个同名异厂反例。CSV 还包含 24 小时周期及两个有标注的尖峰 |
-| 原版完整入口 | 用本机注册的 Python 3.13.17 试启，IDOCA 在导入 `PIL` 时退出，ITISA 在导入 `dotenv` 时退出。本机默认 Ollama 地址 `127.0.0.1:11434` 连接被拒绝。真实问答、嵌入和模型选工具留待模型接入阶段验收 |
+```powershell
+.\.venv\Scripts\industrial-idoca.exe --host 127.0.0.1 --port 7860 --device cpu
+```
 
-下一个可以独立验收的功能是相关性分析。这份 CSV 的 `x` 与 `y` 的 Pearson 相关系数应为 1.0。可以先实现数值计算，再生成热图，继续使用同一份标准答案。
+打开 [IDOCA](http://127.0.0.1:7860)。一起上传 `fixtures/documents/sop-a.md` 和 `sop-b.md`，点击 **Process New Files**，再点击 **Initialize / Re-initialize**。在 **Simple RAG** 中问 `What is the P-101 test limit? Cite the source.`，预期是 `80°C`，出处是 `sop-a.md`。验证多步骤问题时，在初始化前选择 `qwen3:4b`，再在 **Agentic RAG** 中问 `请先调用知识库查询设备 P-101 的测试上限，拿到摄氏度数值后，再单独调用数值工具换算成华氏度。最后告诉我换算结果和文件名。`
+
+IDOCA 支持 PDF、CSV、TXT、MD、JPG、JPEG 和 PNG。Docling 的首次 PDF 或图像转换需要缓存 SmolDocling 和分块所用的 MiniLM tokenizer。`--device cpu` 使用 CPU，也可指定 `auto` 或在已安装 CUDA 版 PyTorch 的环境指定 `cuda`。
+
+如果需要提前缓存 CPU 路径使用的权重，可以用项目环境中的 Hugging Face CLI 下载。设置 `DOCLING_ARTIFACTS_PATH` 后，在同一个窗口启动 IDOCA。
+
+```powershell
+$vlmFiles = @('added_tokens.json', 'chat_template.json', 'config.json', 'generation_config.json', 'merges.txt', 'model.safetensors', 'preprocessor_config.json', 'processor_config.json', 'special_tokens_map.json', 'tokenizer.json', 'tokenizer_config.json', 'vocab.json')
+.\.venv\Scripts\hf.exe download docling-project/SmolDocling-256M-preview --revision ce51f56c4ebe36e0b1c3a55f67b261ba22a50bf8 --local-dir outputs/docling-models/docling-project--SmolDocling-256M-preview @vlmFiles
+.\.venv\Scripts\hf.exe download sentence-transformers/all-MiniLM-L6-v2 config.json tokenizer.json tokenizer_config.json special_tokens_map.json vocab.txt
+$env:DOCLING_ARTIFACTS_PATH = (Resolve-Path outputs/docling-models).Path
+```
+
+Chroma 的持久化目录留空即使用内存，填写目录则将索引写入该路径。FAISS 支持保存目录和索引名称。Milvus 支持主机、端口、集合名称和重建集合选项。可在另一个窗口运行 Milvus Lite 的 TCP 服务，IDOCA 中填 `127.0.0.1` 和 `19530`。
+
+```powershell
+.\.venv\Scripts\milvus-lite.exe server --host 127.0.0.1 --port 19530 --data-dir outputs/milvus-data
+```
+
+待建库文件以最后一次“处理”为准，需要共同检索的文件放进同一批次，或每批处理后初始化。清空会话会清空应用的当前状态，已保存的索引仍留在磁盘或服务上。
+
+## 合成数据生成器
+
+```powershell
+.\.venv\Scripts\industrial-generate.exe --output-dir outputs/generated
+.\.venv\Scripts\industrial-generate.exe --output-dir outputs/enp --plant ENP
+```
+
+默认生成 ENP、ENS 和 ENK 三厂的数据。`metadata_inventory.json` 保存相对路径、工厂、类型、设备位号和关联 ID。可用同一设备位号查找它的传感器文件。EAF 有数值测点，部分非 EAF 设备在参考版仅生成时间戳。传感器尖峰与报警日志分别随机生成。
+
+[固定样本](fixtures/)和[标准答案](fixtures/expected.json)用于重复验收。逐项对照、模型和数据库版本见[复现验收记录](docs/复现验收记录.md)。
