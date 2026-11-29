@@ -1,0 +1,16 @@
+[
+  {
+    "event_id": "EV-A-001",
+    "plant_id": "DEMO-A",
+    "equipment_id": "P-101",
+    "timestamp": "2025-01-02 11:00:00",
+    "description": "练习记录仪检测到演示信号尖峰。"
+  },
+  {
+    "event_id": "EV-B-001",
+    "plant_id": "DEMO-B",
+    "equipment_id": "P-101",
+    "timestamp": "2025-01-02 11:00:00",
+    "description": "异厂同名设备在本时刻登记了例行读数。"
+  }
+]

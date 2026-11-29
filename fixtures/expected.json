@@ -1,0 +1,159 @@
+{
+  "schema_version": 1,
+  "provenance": "手工设计的独立教学样本。事件、手册和信号均为虚构。后续三厂生成器的输出应另行取样。",
+  "path_base": "fixtures/",
+  "series": {
+    "file": "series.csv",
+    "row_count": 72,
+    "time_column": "timestamp",
+    "input_order": "shuffled",
+    "time_convention": "naive_local",
+    "frequency": "1h",
+    "time_range": {
+      "start": "2025-01-01 00:00:00",
+      "end": "2025-01-03 23:00:00"
+    },
+    "numeric_columns": [
+      "x",
+      "y",
+      "cycle",
+      "spike"
+    ],
+    "daily_counts": {
+      "2025-01-01": 24,
+      "2025-01-02": 24,
+      "2025-01-03": 24
+    },
+    "daily_mean_x": {
+      "2025-01-01": 11.5,
+      "2025-01-02": 35.5,
+      "2025-01-03": 59.5
+    },
+    "mean_x": 35.5,
+    "mean_y": 71,
+    "correlation_x_y": 1.0,
+    "cycle": {
+      "period_hours": 24,
+      "formula": "10 + sin(2*pi*i/24)",
+      "i_definition": "elapsed hours since start",
+      "samples_required_for_two_periods": 48,
+      "short_series_rows": 47
+    },
+    "spike_points": [
+      {
+        "timestamp": "2025-01-02 11:00:00",
+        "value": 98.0
+      },
+      {
+        "timestamp": "2025-01-03 10:00:00",
+        "value": 88.0
+      }
+    ],
+    "spike_background_range": [
+      9.5,
+      10.5
+    ],
+    "missing_values_per_column": {
+      "x": 0,
+      "y": 0,
+      "cycle": 0,
+      "spike": 0
+    }
+  },
+  "documents": {
+    "sop_a": {
+      "document_id": "SOP-A",
+      "file": "documents/sop-a.md",
+      "equivalent_files": [
+        "documents/sop-a.pdf",
+        "documents/sop-a.png"
+      ],
+      "plant_id": "DEMO-A",
+      "equipment_id": "P-101",
+      "section": "测试上限",
+      "limit_celsius": 80,
+      "limit_fahrenheit": 176
+    },
+    "sop_b": {
+      "document_id": "SOP-B",
+      "file": "documents/sop-b.md",
+      "plant_id": "DEMO-A",
+      "equipment_id": "P-102",
+      "section": "测试上限",
+      "limit_celsius": 65,
+      "limit_fahrenheit": 149
+    },
+    "qa": [
+      {
+        "question": "P-101 的测试上限是多少？",
+        "expected_answer": "80°C",
+        "source_id": "SOP-A",
+        "source_section": "测试上限"
+      },
+      {
+        "question": "查手册并把 P-101 的测试上限换算为华氏度。",
+        "lookup_celsius": 80,
+        "formula": "80 * 9 / 5 + 32",
+        "expected_answer": "176°F",
+        "source_id": "SOP-A",
+        "source_section": "测试上限"
+      },
+      {
+        "question": "P-102 的测试上限是多少？",
+        "expected_answer": "65°C",
+        "source_id": "SOP-B",
+        "source_section": "测试上限"
+      },
+      {
+        "question": "演示设备 P-101 的检修日期是哪天？",
+        "answerable": false,
+        "expected_behavior": "说明现有手册未提供检修日期。",
+        "source_id": null
+      }
+    ],
+    "blank_image": {
+      "file": "documents/blank.png",
+      "expected_text": "",
+      "expected_behavior": "空白图片不能提供测试上限或事件信息。"
+    }
+  },
+  "joint_case": {
+    "question": "DEMO-A 的 P-101 在 2025-01-02 11:00 的尖峰对应哪条事件？",
+    "events_source": "events/events.json",
+    "target": {
+      "plant_id": "DEMO-A",
+      "equipment_id": "P-101",
+      "timestamp": "2025-01-02 11:00:00",
+      "event_id": "EV-A-001"
+    },
+    "explicit_event_id_reference": {
+      "file": "events/ev-a-001.md",
+      "event_id": "EV-A-001"
+    },
+    "series_match": {
+      "metadata_file": "events/series-metadata.json",
+      "file": "series.csv",
+      "matched_by": [
+        "plant_id",
+        "equipment_id",
+        "timestamp"
+      ],
+      "column": "spike",
+      "value": 98.0,
+      "unit": "演示刻度"
+    },
+    "sop_match": {
+      "source_id": "SOP-A",
+      "matched_by": [
+        "plant_id",
+        "equipment_id"
+      ],
+      "section": "测试上限"
+    },
+    "excluded_event": {
+      "event_id": "EV-B-001",
+      "reason": "工厂为 DEMO-B，位号与时间相同。"
+    },
+    "unsupported_inference": "演示信号采用独立刻度。它不能用来判定是否超过 SOP 的摄氏温度上限或推断故障原因。"
+  }
+}
