@@ -39,6 +39,7 @@ manuals = [
     "transformers>=4.57,<6",
 ]
 simulation = [
+    "lxml>=5,<7",
     "matplotlib>=3.8,<4",
     "numpy>=1.26,<3",
     "openpyxl>=3.1,<4",
@@ -57,6 +58,7 @@ forgefield-report = "forgefield.daily_report:main"
 forgefield-trends = "forgefield.trenddesk:main"
 forgefield-manuals = "forgefield.manualdesk.__main__:main"
 forgefield-simulate = "forgefield.sitefoundry:main"
+forgefield-investigate = "forgefield.investigate:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

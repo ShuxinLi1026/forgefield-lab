@@ -1,9 +1,9 @@
 import importlib.util
 import json
-import random
 import tempfile
 import unittest
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from forgefield.sitefoundry import simulate_sites
@@ -11,6 +11,8 @@ from forgefield.sitefoundry.model import SITES
 
 
 _EXTRA = ("docx", "matplotlib", "openpyxl", "PIL", "pptx", "reportlab")
+_EVALUATION_INSTALLED = all(importlib.util.find_spec(module) for module in ("sklearn", "statsmodels"))
+_AS_OF = datetime(2026, 11, 29, 12)
 
 
 @unittest.skipUnless(all(importlib.util.find_spec(module) for module in _EXTRA), "Install the simulation extra")
@@ -19,13 +21,8 @@ class SiteFoundryTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
-        cls.root = Path(cls.temp.name)
-        previous_state = random.getstate()
-        try:
-            random.seed(1729)
-            index = simulate_sites(cls.root)
-        finally:
-            random.setstate(previous_state)
+        cls.root = Path(cls.temp.name) / "primary"
+        index = simulate_sites(cls.root, seed=1729, as_of=_AS_OF, evaluate_anomalies=_EVALUATION_INSTALLED)
         cls.inventory = json.loads(index.read_text(encoding="utf-8"))
 
     def test_sites_have_all_material_categories_and_valid_paths(self):
@@ -73,6 +70,11 @@ class SiteFoundryTests(unittest.TestCase):
         from openpyxl import load_workbook
 
         furnace_counts = Counter()
+        configurations = {
+            "EAF": ("TE-001", "P-001", "W-001", "I-001", "W-002"),
+            "CRUSH": ("W-001", "W-002", "V-001"), "REF": ("TE-001", "F-001"),
+            "BOILER": ("TE-001", "P-001", "L-001"), "GASCLN": ("P-001", "A-001"),
+        }
         for entry in self.inventory:
             if entry["category"] != "telemetry" or entry["file_format"] != "CSV":
                 continue
@@ -81,24 +83,24 @@ class SiteFoundryTests(unittest.TestCase):
             interval = table["timestamp"].diff().dropna()
             self.assertEqual(len(table), 673)
             self.assertTrue((interval == pd.Timedelta(minutes=15)).all())
+            self.assertEqual(table["timestamp"].iloc[-1], _AS_OF)
             equipment_tag = entry["equipment_tags"][0]
             self.assertTrue(path.name.startswith(f"{equipment_tag}-telemetry-"))
-            if "-EAF" in equipment_tag:
+            kind = equipment_tag.split("-")[-1].rstrip("0123456789")
+            if kind == "EAF":
                 self.assertTrue(equipment_tag.startswith(entry["plant_code"] + "-MLT-EAF"))
                 furnace_counts[entry["plant_code"]] += 1
-                suffixes = ["TE-001", "P-001", "W-001", "I-001", "W-002"]
-                points = [f"{equipment_tag}-{suffix}" for suffix in suffixes]
-                self.assertEqual(
-                    list(table.columns),
-                    ["timestamp"] + [name for tag in points for name in (tag, f"{tag}_unit")],
-                )
-                self.assertTrue((table[points] >= 0).all().all())
-            else:
-                self.assertEqual(list(table.columns), ["timestamp"])
+            points = [f"{equipment_tag}-{suffix}" for suffix in configurations[kind]]
+            self.assertEqual(
+                list(table.columns),
+                ["timestamp"] + [name for tag in points for name in (tag, f"{tag}_unit")],
+            )
+            self.assertTrue((table[points] >= 0).all().all())
             xlsx = load_workbook(path.with_suffix(".xlsx"), read_only=True)
             try:
                 self.assertEqual(xlsx.active.max_row, 674)
                 self.assertEqual(xlsx.active.max_column, len(table.columns))
+                self.assertEqual(xlsx.properties.created, _AS_OF)
             finally:
                 xlsx.close()
         self.assertEqual(furnace_counts, {"RVM": 2, "RGH": 2, "BXC": 1})
@@ -129,6 +131,7 @@ class SiteFoundryTests(unittest.TestCase):
         lab_rows = sheet_rows("assay/*-assay-sheet-*.xlsx")
         self.assertEqual({row["ProductionBatchID"] for row in lab_rows}, batches.keys())
         self.assertTrue(all(identifier.startswith("LOT-RVM-") for identifier in batches))
+        self.assertTrue(all(row["AnalysisDate"] >= batches[row["ProductionBatchID"]]["Date"] for row in lab_rows))
 
         linked_downtime = [row for row in downtime.values() if row["TriggeringAlarmID"]]
         self.assertTrue(linked_downtime)
@@ -147,9 +150,15 @@ class SiteFoundryTests(unittest.TestCase):
         paragraphs = [paragraph.text for paragraph in Document(str(review_path)).paragraphs]
         self.assertIn("Rivermere Works", paragraphs[0])
         trigger = next(line.split(": ", 1)[1] for line in paragraphs if line.startswith("Triggering Event ID: "))
-        records, key = (downtime, "DowntimeID") if trigger.startswith("INT-") else (orders, "MWO_ID")
-        self.assertIn(trigger, review["linked_ids"][key])
-        tag = records[trigger]["EquipmentTag"]
+        if trigger.startswith("HSE-"):
+            self.assertIn(trigger, review["linked_ids"]["IncidentID"])
+            incident = next(site_root.glob(f"incident_files/{trigger}-incident-file.docx"))
+            incident_lines = [paragraph.text for paragraph in Document(str(incident)).paragraphs]
+            tag = next(line.split(": ", 1)[1] for line in incident_lines if line.startswith("Equipment Involved: "))
+        else:
+            records, key = (downtime, "DowntimeID") if trigger.startswith("INT-") else (orders, "MWO_ID")
+            self.assertIn(trigger, review["linked_ids"][key])
+            tag = records[trigger]["EquipmentTag"]
         self.assertEqual(review["equipment_tags"], [tag])
         self.assertTrue(any(site_root.glob(f"telemetry/{tag}-telemetry-*.csv")))
 
@@ -164,6 +173,64 @@ class SiteFoundryTests(unittest.TestCase):
         self.assertIn(instruction.name.split("-")[2], {"MLT", "YRD", "QA", "RFL"})
         self.assertTrue(instruction.read_bytes().startswith(b"%PDF-"))
         self.assertTrue(instruction.read_bytes().rstrip().endswith(b"%%EOF"))
+
+        incidents = {path.name.removesuffix("-incident-file.docx") for path in site_root.glob("incident_files/*.docx")}
+        valid_ids = {
+            "AlarmID": alarms, "ActiveAlarmID": alarms, "DowntimeID": downtime, "MWO_ID": orders,
+            "BatchID": batches, "ProductionBatchID": batches, "IncidentID": incidents,
+        }
+        for entry in self.inventory:
+            if entry["plant_code"] == "RVM":
+                for field, links in entry["linked_ids"].items():
+                    self.assertTrue(all(identifier in valid_ids[field] for identifier in links), entry)
+
+    def test_repeat_with_equivalent_reference_in_another_destination(self):
+        repeat = Path(self.temp.name) / "repeat"
+        local_offset = timezone(timedelta(hours=8))
+        reference = datetime(2026, 11, 29, 20, tzinfo=local_offset)
+        simulate_sites(repeat, seed=1729, as_of=reference, evaluate_anomalies=_EVALUATION_INSTALLED)
+        first_paths = {path.relative_to(self.root) for path in self.root.rglob("*") if path.is_file()}
+        second_paths = {path.relative_to(repeat) for path in repeat.rglob("*") if path.is_file()}
+        self.assertEqual(first_paths, second_paths)
+        for path in sorted(first_paths):
+            self.assertTrue((self.root / path).read_bytes() == (repeat / path).read_bytes(), str(path))
+        metadata = json.loads((self.root / "foundry_run.json").read_text())
+        self.assertEqual(metadata["seed"], 1729)
+        self.assertEqual(metadata["as_of"], _AS_OF.isoformat())
+
+    def test_truth_windows_have_the_recorded_amplitudes_in_telemetry(self):
+        import numpy as np
+        import pandas as pd
+
+        truth = json.loads((self.root / "anomaly_truth.json").read_text())
+        self.assertEqual(truth["window_bounds"], "inclusive")
+        anomalies = truth["anomalies"]
+        self.assertEqual(Counter(event["plant_code"] for event in anomalies), {"RVM": 2, "RGH": 2, "BXC": 2})
+        self.assertEqual(Counter(event["kind"] for event in anomalies), {"temperature_spike": 3, "pressure_drop": 3})
+        for event in anomalies:
+            frame = pd.read_csv(self.root / event["telemetry_path"], parse_dates=["timestamp"]).set_index("timestamp")
+            selected = frame.loc[event["start_time"]:event["end_time"]]
+            sensor = event["sensor_tag"]
+            self.assertTrue(sensor.startswith(event["equipment_tag"] + "-"))
+            self.assertEqual(len(selected), event["sample_count"])
+            self.assertEqual(selected.index[-1] - selected.index[0], pd.Timedelta(minutes=60))
+            self.assertEqual(selected[f"{sensor}_unit"].unique().tolist(), [event["unit"]])
+            self.assertEqual(event["amplitude"] > 0, event["kind"] == "temperature_spike")
+            expected = np.asarray(event["baseline_values"]) + event["amplitude"]
+            np.testing.assert_allclose(selected[sensor].to_numpy(), expected, rtol=1e-12)
+
+    @unittest.skipUnless(_EVALUATION_INSTALLED, "Install the trends extra")
+    def test_evaluation_counts_hits_and_false_alarms(self):
+        evaluation = json.loads((self.root / "anomaly_evaluation.json").read_text())
+        counts = evaluation["points"]
+        self.assertEqual(evaluation["parameters"], {"contamination": 0.05, "n_estimators": 100, "random_state": 42})
+        self.assertEqual(evaluation["channels_scored"], 21)
+        self.assertEqual(counts["true_positives"] + counts["false_negatives"], 30)
+        self.assertGreater(counts["false_positives"], 0)
+        self.assertEqual(counts["true_positives"] + counts["false_positives"] + counts["false_negatives"] + counts["true_negatives"], 673 * 21)
+        self.assertAlmostEqual(counts["precision"], counts["true_positives"] / (counts["true_positives"] + counts["false_positives"]))
+        self.assertEqual(evaluation["intervals"]["total"], 6)
+        self.assertEqual(evaluation["intervals"]["hit"], sum(row["detected"] for row in evaluation["interval_results"]))
 
 
 if __name__ == "__main__":

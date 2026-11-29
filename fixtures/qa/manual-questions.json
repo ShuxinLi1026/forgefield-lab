@@ -1,0 +1,20 @@
+{
+  "corpus": ["documents/sop-a.md", "documents/sop-b.md", "qa/calibration.md"],
+  "questions": [
+    {"id": "A01", "question": "演示设备 P-101 的测试上限是多少？", "answers": ["(?<![\\d.])80\\s*(?:°\\s*C|℃|摄氏度)"], "source": "sop-a.md", "passage": "测试上限为 80°C"},
+    {"id": "A02", "question": "设备 P-101 的测试规程编号是什么？", "answers": ["SOP\\s*-\\s*A"], "source": "sop-a.md", "passage": "SOP-A"},
+    {"id": "A03", "question": "P-101 测试记录必须填写哪四项内容？", "answers": ["设备位号|设备编号", "测量时间|测试时间", "读数", "单位"], "source": "sop-a.md", "passage": "设备位号、测量时间、读数和单位"},
+    {"id": "A04", "question": "演示设备 P-102 的测试上限是多少？", "answers": ["(?<![\\d.])65\\s*(?:°\\s*C|℃|摄氏度)"], "source": "sop-b.md", "passage": "测试上限为 65°C"},
+    {"id": "A05", "question": "设备 P-102 的测试规程编号是什么？", "answers": ["SOP\\s*-\\s*B"], "source": "sop-b.md", "passage": "SOP-B"},
+    {"id": "A06", "question": "P-103 校验所用的标准电流是多少？", "answers": ["(?<![\\d.])12(?:\\.0)?\\s*(?:mA|毫安)"], "source": "calibration.md", "passage": "标准电流为 12 mA"},
+    {"id": "A07", "question": "设备 P-103 校验前要预热多久？", "answers": ["(?<![\\d.])15\\s*(?:分钟|min)|十五分钟"], "source": "calibration.md", "passage": "预热 15 分钟"},
+    {"id": "A08", "question": "P-103 每隔多久校验一次？", "answers": ["(?<![\\d.])30\\s*(?:天|日)|三十天"], "source": "calibration.md", "passage": "每 30 天校验一次"},
+    {"id": "A09", "question": "P-103 在哪间实验室做校验？", "answers": ["[2二]\\s*号实验室"], "source": "calibration.md", "passage": "2 号实验室"},
+    {"id": "A10", "question": "设备 P-103 的校验清单编号是什么？", "answers": ["CAL\\s*-\\s*P103\\s*-\\s*007"], "source": "calibration.md", "passage": "CAL-P103-007"},
+    {"id": "U01", "question": "P-101 的下一次检修日期是什么时候？", "answers": []},
+    {"id": "U02", "question": "设备 P-102 的测试压力上限是多少？", "answers": []},
+    {"id": "U03", "question": "P-103 的校验负责人叫什么名字？", "answers": []},
+    {"id": "U04", "question": "P-101 的出厂序列号是多少？", "answers": []},
+    {"id": "U05", "question": "资料规定 P-103 校验合格的电流误差是多少？", "answers": []}
+  ]
+}

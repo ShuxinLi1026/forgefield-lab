@@ -1,11 +1,14 @@
 """Run ForgeField Trend Desk in Gradio or submit one question from the terminal."""
 
 import argparse
+import json
 import logging
 import os
+from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 import gradio as gr
 import ollama
@@ -15,6 +18,7 @@ from smolagents.agent_types import AgentAudio, AgentImage, AgentText
 from smolagents.memory import ActionStep, FinalAnswerStep, PlanningStep
 
 from . import trend_tools
+from .trend_store import ACTIVE_ALIAS, UPLOAD_ALIAS, TrendRun, TrendSession
 
 LOGGER = logging.getLogger(__name__)
 APP_TITLE = "ForgeField Trend Desk"
@@ -39,7 +43,9 @@ def list_local_models() -> list[str]:
     return DEFAULT_OLLAMA_MODELS.copy()
 
 
-def create_trend_agent(model_tag: str = "llama3:latest", server_url: str | None = None) -> CodeAgent:
+def create_trend_agent(
+    model_tag: str = "llama3:latest", server_url: str | None = None, *, run: TrendRun | None = None
+) -> CodeAgent:
     reasoning_effort = os.environ.get("FORGEFIELD_TREND_REASONING_EFFORT")
     model_options = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
     model = LiteLLMModel(
@@ -48,19 +54,19 @@ def create_trend_agent(model_tag: str = "llama3:latest", server_url: str | None 
         temperature=0.1,
         **model_options,
     )
+    if run is None:
+        run = TrendSession(trend_tools.TREND_RUNS, web=False).start_run()
+    tools = trend_tools.TrendOperations(run)
     operations = (
-        trend_tools.ingest_measurements,
-        trend_tools.chart_period_average,
-        trend_tools.chart_measurement_relationships,
-        trend_tools.flag_isolated_samples,
-        trend_tools.split_seasonal_signal,
+        tools.ingest_measurements,
+        tools.chart_period_average,
+        tools.chart_measurement_relationships,
+        tools.flag_isolated_samples,
+        tools.split_seasonal_signal,
     )
     agent = CodeAgent(
         tools=[tool(operation) for operation in operations],
         model=model,
-        additional_authorized_imports=[
-            "pandas", "numpy", "plotly.graph_objects", "json", "pathlib", "statsmodels.tsa.seasonal"
-        ],
         name="ForgeField_Trend_Desk",
         description=(
             "ForgeField Trend Desk analyzes time series. Start with ingest_measurements when a new CSV is "
@@ -72,7 +78,8 @@ def create_trend_agent(model_tag: str = "llama3:latest", server_url: str | None 
     agent.prompt_templates["system_prompt"] += """
 
 For ForgeField Trend Desk tasks, call the registered Python tools directly without defining those functions yourself.
-If a CSV path is provided, start by calling ingest_measurements with the exact path.
+If a new CSV is supplied, call ingest_measurements with the exact path or upload alias before analyzing it.
+If a dataset is already active and there is no new CSV, use that dataset with the registered analysis tools.
 Print each tool's returned status so its numbers, errors and local HTML path appear in observations.
 Use the observations for your final answer. Include the full HTML path for each requested plot.
 """
@@ -109,9 +116,11 @@ def _format_trend_step(step: ActionStep | PlanningStep | FinalAnswerStep) -> Ite
             yield TrendEvent(f"Calling Tool: {call.name}", arguments)
         if step.observations:
             result = str(step.observations).strip()
+            reported_paths = set()
             for line in result.splitlines():
                 _, separator, path = line.partition(" saved to: ")
-                if separator and path.lower().endswith(".html"):
+                if separator and path.lower().endswith(".html") and path not in reported_paths:
+                    reported_paths.add(path)
                     yield TrendEvent("Plot Generated", f"Open this HTML file locally: `{path}`")
             yield TrendEvent("Tool Result", result)
         if step.error is not None:
@@ -135,29 +144,79 @@ def stream_trend_events(agent: CodeAgent, task: str, *, reset: bool) -> Iterator
         yield TrendEvent("Agent Error", str(error))
 
 
+class TrendConversation:
+    """Gradio-owned state for one browser session and its model history."""
+
+    def __init__(self, root: Path):
+        self.data = TrendSession(root, web=True)
+        self.lock = Lock()
+        self.messages: list[gr.ChatMessage] = []
+        self.recent_turns: deque[dict[str, str]] = deque(maxlen=5)
+
+    def __deepcopy__(self, memo: dict) -> "TrendConversation":
+        # Gradio clones its initial State value for each new browser session.
+        session = TrendConversation(self.data.root)
+        memo[id(self)] = session
+        return session
+
+    def dataset_status(self) -> str:
+        if self.data.pending:
+            return f"Ready to load {self.data.pending.name}"
+        if self.data.active:
+            return f"Active dataset: {self.data.active.name}"
+        return "No dataset loaded"
+
+    def model_task(self, question: str) -> str:
+        parts = []
+        if self.data.pending:
+            name = json.dumps(self.data.pending.name, ensure_ascii=False)
+            parts.append(
+                f"New upload: {name}. Load it with ingest_measurements(csv_path={UPLOAD_ALIAS!r}) "
+                "before running any analysis. Use a different time_field only if the question requests it."
+            )
+        elif self.data.active:
+            parts.append(
+                "Use the already active measurements from this session. "
+                f"Use {ACTIVE_ALIAS!r} only if the user explicitly asks to reload the active CSV."
+            )
+        if self.recent_turns:
+            previous = json.dumps(list(self.recent_turns), ensure_ascii=False)
+            parts.append(f"Recent completed turns in this session:\n{previous}")
+        parts.append(f"Current question:\n{question}")
+        return "\n\n".join(parts)
+
+
+def stage_trend_input(file: str | None, session: TrendConversation) -> tuple[TrendConversation, str]:
+    with session.lock:
+        try:
+            session.data.stage_upload(file)
+        except (OSError, ValueError) as error:
+            return session, str(error)
+        return session, session.dataset_status()
+
+
 def answer_trend_question(
-    message: str, history: list, uploaded_file_path: str | None, selected_model: str
-) -> Iterator[tuple[list, str, None]]:
-    query = message
-    if uploaded_file_path:
-        path = Path(uploaded_file_path).as_posix()
-        query = (
-            f"An input file has been provided at path: '{path}'. "
-            f"Please use this file for analysis. User's request: {message}"
-        )
-    conversation = [*(history or []), gr.ChatMessage(role="user", content=query)]
-    yield conversation.copy(), "", None
-    try:
-        agent = create_trend_agent(selected_model)
-        for event in stream_trend_events(agent, query, reset=False):
-            conversation.append(event.as_chat_message())
-            yield conversation.copy(), "", None
-    except Exception as error:
-        conversation.append(TrendEvent("Agent Error", str(error)).as_chat_message())
-        yield conversation.copy(), "", None
+    message: str, session: TrendConversation, selected_model: str
+) -> Iterator[tuple[list, str, TrendConversation, str]]:
+    with session.lock:
+        session.messages.append(gr.ChatMessage(role="user", content=message))
+        yield session.messages.copy(), "", session, session.dataset_status()
+        try:
+            run = session.data.start_run()
+            agent = create_trend_agent(selected_model, run=run)
+            for event in stream_trend_events(agent, session.model_task(message), reset=True):
+                session.messages.append(event.as_chat_message())
+                if event.title == "Final Answer" and isinstance(event.content, str):
+                    session.recent_turns.append({"question": message[:500], "answer": event.content[:500]})
+                yield session.messages.copy(), "", session, session.dataset_status()
+        except Exception as error:
+            session.messages.append(TrendEvent("Agent Error", str(error)).as_chat_message())
+            yield session.messages.copy(), "", session, session.dataset_status()
 
 
-def build_trend_workspace(default_model: str, models: list[str] | None = None) -> gr.Blocks:
+def build_trend_workspace(
+    default_model: str, models: list[str] | None = None, *, storage_root: Path | None = None
+) -> gr.Blocks:
     choices = models or list_local_models()
     selected = default_model if default_model in choices else choices[0]
     theme = gr.themes.Soft(primary_hue=gr.themes.colors.blue, secondary_hue=gr.themes.colors.sky)
@@ -167,6 +226,7 @@ def build_trend_workspace(default_model: str, models: list[str] | None = None) -
         with gr.Row():
             with gr.Column(scale=1):
                 upload = gr.File(label="Measurements CSV", file_types=[".csv"], type="filepath")
+                dataset = gr.Textbox(value="No dataset loaded", label="Dataset", interactive=False)
                 model = gr.Dropdown(choices, value=selected, label="Local Ollama model", interactive=True)
                 gr.Markdown(
                     "**Example queries**\n"
@@ -181,26 +241,29 @@ def build_trend_workspace(default_model: str, models: list[str] | None = None) -
                 query = gr.Textbox(label="Trend question", placeholder="Ask about the measurements")
                 send = gr.Button("Run analysis", variant="primary")
 
-        uploaded_path = gr.State()
+        session = gr.State(TrendConversation(storage_root or trend_tools.TREND_RUNS))
         upload.upload(
-            lambda file: str(file) if file else None,
-            upload,
-            uploaded_path,
+            stage_trend_input,
+            [upload, session],
+            [session, dataset],
             show_progress="hidden",
             api_name="stage_measurements",
         )
-        upload.clear(lambda: None, outputs=uploaded_path, api_name=False)
-        inputs = [query, chat, uploaded_path, model]
-        outputs = [chat, query, uploaded_path]
-        send.click(answer_trend_question, inputs, outputs, api_name="run_trend_question")
-        query.submit(answer_trend_question, inputs, outputs, api_name=False)
+        upload.clear(
+            lambda scope: stage_trend_input(None, scope), session, [session, dataset], api_name=False
+        )
+        inputs = [query, session, model]
+        outputs = [chat, query, session, dataset]
+        send.click(answer_trend_question, inputs, outputs, api_name="run_trend_question", concurrency_limit=None)
+        query.submit(answer_trend_question, inputs, outputs, api_name=False, concurrency_limit=None)
     return demo
 
 
 def _run_headless_question(query: str, model: str) -> int:
     print(f"User Query: {query}")
+    run = TrendSession(trend_tools.TREND_RUNS, web=False).start_run()
     try:
-        agent = create_trend_agent(model)
+        agent = create_trend_agent(model, run=run)
     except Exception as error:
         LOGGER.error("Trend Desk setup failed: %s", error)
         return 1

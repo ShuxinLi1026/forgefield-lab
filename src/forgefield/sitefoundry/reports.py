@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import random
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
+from random import Random
 from xml.sax.saxutils import escape
 
 from docx import Document
@@ -11,6 +11,7 @@ from pptx import Presentation
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .model import AREA_NAMES, HAZARDS, ROLES, Record, SiteRun, sensor_tag
@@ -25,8 +26,13 @@ def text(value: str, style: str = "Normal") -> Paragraph:
     return Paragraph(escape(value), _PDF_STYLES[style])
 
 
-def write_pdf(path: Path, story: list) -> None:
-    SimpleDocTemplate(str(path), pagesize=letter).build(story)
+def write_pdf(run: SiteRun, path: Path, story: list) -> None:
+    def canvas_at_reference(*args, **kwargs) -> Canvas:
+        canvas = Canvas(*args, **kwargs)
+        canvas.setDateFormatter(lambda *_: f"D:{run.as_of:%Y%m%d%H%M%S}Z")
+        return canvas
+
+    SimpleDocTemplate(str(path), pagesize=letter, invariant=True).build(story, canvasmaker=canvas_at_reference)
 
 
 def _table(rows: list[list[str]], header=colors.grey, body=colors.beige) -> Table:
@@ -43,37 +49,34 @@ def _table(rows: list[list[str]], header=colors.grey, body=colors.beige) -> Tabl
     return table
 
 
-def _lab_composition(alloy: str) -> dict[str, float]:
+def _lab_composition(alloy: str, rng: Random) -> dict[str, float]:
     result = {
-        "Mn": round(random.uniform(64, 79) * random.uniform(0.98, 1.02), 2),
-        "Si": round(random.uniform(13, 21) * random.uniform(0.95, 1.05), 2)
-        if "SiMn" in alloy else round(random.uniform(0.4, 1.6) * random.uniform(0.8, 1.2), 2),
-        "C": round(random.uniform(6, 7.8) * random.uniform(0.98, 1.02), 2)
-        if "HC" in alloy else round(random.uniform(1, 2.5) * random.uniform(0.9, 1.1), 2),
-        "P": round(random.uniform(0.05, 0.35) * random.uniform(0.8, 1.2), 3),
-        "S": round(random.uniform(0.005, 0.05) * random.uniform(0.7, 1.3), 3),
+        "Mn": round(rng.uniform(64, 79) * rng.uniform(0.98, 1.02), 2),
+        "Si": round(rng.uniform(13, 21) * rng.uniform(0.95, 1.05), 2)
+        if "SiMn" in alloy else round(rng.uniform(0.4, 1.6) * rng.uniform(0.8, 1.2), 2),
+        "C": round(rng.uniform(6, 7.8) * rng.uniform(0.98, 1.02), 2)
+        if "HC" in alloy else round(rng.uniform(1, 2.5) * rng.uniform(0.9, 1.1), 2),
+        "P": round(rng.uniform(0.05, 0.35) * rng.uniform(0.8, 1.2), 3),
+        "S": round(rng.uniform(0.005, 0.05) * rng.uniform(0.7, 1.3), 3),
     }
     result["Fe"] = max(0, round(100 - sum(result.values()), 2))
     return {f"{element}_pct": value for element, value in result.items()}
 
 
-def write_assay_certificates(run: SiteRun, days: int = 90) -> None:
+def write_assay_certificates(run: SiteRun) -> None:
     if not run.batches:
         return
-    end = datetime.now()
+    end = run.as_of
     month = f"{end:%Y%m}"
-    start = end - timedelta(days=days)
     count = len(run.batches)
     records = []
     for index, batch in enumerate(run.batches, start=1):
-        first_day = (index - 1) * days // count
-        last_day = max(first_day, index * days // count - 1)
-        date = start + timedelta(days=random.randint(first_day, last_day))
+        date = min(datetime.fromisoformat(batch["Date"]).date() + timedelta(days=run.rng.randint(0, 2)), end.date())
         records.append({
             "LabAnalysisID": f"ASY-{run.code}-{date:%Y%m%d}-{index:03d}",
             "AnalysisDate": f"{date:%Y-%m-%d}", "ProductionBatchID": batch["BatchID"],
-            **_lab_composition(batch["AlloyType"]),
-            "Analyst": random.choice(("Lab Analyst", "Shift Supervisor")),
+            **_lab_composition(batch["AlloyType"], run.rng),
+            "Analyst": run.rng.choice(("Lab Analyst", "Shift Supervisor")),
         })
 
     path = run.path("assay", f"{run.code}-assay-sheet-{month}.xlsx")
@@ -81,12 +84,12 @@ def write_assay_certificates(run: SiteRun, days: int = 90) -> None:
     run.add_file(path, f"Lab analysis results for production batches in {month}.", month,
                  links={"ProductionBatchID": [row["ProductionBatchID"] for row in records]})
 
-    for row in random.sample(records, min(5, count)):
+    for row in run.rng.sample(records, min(5, count)):
         batch_id, when = row["ProductionBatchID"], row["AnalysisDate"]
         path = run.path("assay", f"{batch_id}-assay-certificate-{when}.pdf")
         composition = [["Element", "Result (%)"]]
         composition.extend([key[:-4], f"{value:.3f}"] for key, value in row.items() if key.endswith("_pct"))
-        write_pdf(path, [
+        write_pdf(run, path, [
             text(f"Assay Certificate - {run.site.name}", "h1"), Spacer(1, 12),
             text(f"Assay ID: {row['LabAnalysisID']}"),
             text(f"Production Batch ID: {batch_id}"), text(f"Analysis Date: {when}"),
@@ -103,7 +106,7 @@ def _short(id_value: str) -> str:
 
 
 def write_production_digest(run: SiteRun) -> None:
-    now = datetime.now()
+    now = run.as_of
     month = f"{now:%B %Y}"
     # The reference's monthly report includes records since the first day of
     # the previous month. Its nominal 30-day argument is unused.
@@ -120,8 +123,8 @@ def write_production_digest(run: SiteRun) -> None:
     doc.add_paragraph(f"Report Date: {now:%Y-%m-%d}")
     doc.add_paragraph(f"Site Code: {run.code}")
     doc.add_heading("1. Executive Summary", level=2)
-    alarm = _short(random.choice(run.alarms)["AlarmID"])
-    order = _short(random.choice(run.maintenance)["MWO_ID"])
+    alarm = run.rng.choice(run.alarms)["AlarmID"]
+    order = run.rng.choice(run.maintenance)["MWO_ID"]
     doc.add_paragraph(
         f"Production for {month} yielded {len(batches)} batches. "
         f"Avg Energy Consumption ~{average_energy:.0f} kWh/ton. "
@@ -178,16 +181,17 @@ def write_production_digest(run: SiteRun) -> None:
         doc.add_paragraph("No high-cost or breakdown maintenance recorded.")
 
     doc.add_heading("5. Financial Summary (Simplified)", level=2)
-    energy_cost = average_energy * sum(row["TapWeight_tons"] for row in batches) * random.uniform(0.05, 0.15)
+    energy_cost = average_energy * sum(row["TapWeight_tons"] for row in batches) * run.rng.uniform(0.05, 0.15)
     doc.add_paragraph(f"Estimated Energy Cost: ${energy_cost:,.0f}")
     doc.add_paragraph(f"Total Maintenance Cost: ${maintenance_cost:,.2f}")
-    doc.add_paragraph(f"Raw Material Cost (Est.): ${random.randint(500000, 1000000):,.2f}")
+    doc.add_paragraph(f"Raw Material Cost (Est.): ${run.rng.randint(500000, 1000000):,.2f}")
     path = run.path("operations_docs", f"{run.code}-production-digest-{now:%Y_%m}.docx")
     doc.save(str(path))
     run.add_file(path, f"Monthly production report for {month}.", f"{now:%Y_%m}", links={
         "BatchID": [row["BatchID"] for row in batches],
         "DowntimeID": [row["DowntimeID"] for row in recent_downtime],
-        "MWO_ID": [row["MWO_ID"] for row in recent_maintenance],
+        "MWO_ID": list(dict.fromkeys([order, *(row["MWO_ID"] for row in recent_maintenance)])),
+        "AlarmID": [alarm],
     })
 
 
@@ -196,63 +200,63 @@ def _references(row: Record, *fields: tuple[str, str]) -> str:
 
 
 def write_emissions_digests(run: SiteRun, months: int = 3) -> None:
-    now = datetime.now()
-    gas_cleaner = next(e.tag for e in run.equipment if e.kind == "GasCleaner")
+    now = run.as_of
+    gas_cleaner = next(e.tag for e in run.equipment if e.kind == "GASCLN")
     for index in range(months):
         period = now - timedelta(days=index * 30)
         period_code = f"{period:%Y_%m}"
         emissions = [
             ["Parameter", "Value", "Unit", "Limit", "Compliance"],
-            ["CO2 eq.", f"{random.randint(5000, 15000):,}", "tons/month", "N/A", "N/A"],
-            ["SOx", f"{random.uniform(10, 50):.1f}", "tons/month", "60", "Compliant"],
-            ["NOx", f"{random.uniform(5, 25):.1f}", "tons/month", "30", "Compliant"],
-            ["Dust (Stack)", f"{random.uniform(0.5, 5):.2f}", "tons/month", "5.0",
-             "Compliant" if random.random() > 0.05 else "Action Required"],
-            ["Dust (Fugitive)", f"{random.uniform(1, 10):.1f}", "tons/month", "N/A", "Monitored"],
+            ["CO2 eq.", f"{run.rng.randint(5000, 15000):,}", "tons/month", "N/A", "N/A"],
+            ["SOx", f"{run.rng.uniform(10, 50):.1f}", "tons/month", "60", "Compliant"],
+            ["NOx", f"{run.rng.uniform(5, 25):.1f}", "tons/month", "30", "Compliant"],
+            ["Dust (Stack)", f"{run.rng.uniform(0.5, 5):.2f}", "tons/month", "5.0",
+             "Compliant" if run.rng.random() > 0.05 else "Action Required"],
+            ["Dust (Fugitive)", f"{run.rng.uniform(1, 10):.1f}", "tons/month", "N/A", "Monitored"],
         ]
         slag = f"Processed via {run.code}-RES-PROC1" if "RES" in run.site.areas else "Partially reused/sold"
         path = run.path("emissions", f"{run.code}-emissions-digest-{period:%Y-%m-%d}.pdf")
-        write_pdf(path, [
+        write_pdf(run, path, [
             text(f"Emissions and Resource Digest - {run.site.name}", "h1"),
             text(f"Period: {period:%B %Y}", "h2"), text(f"Report Date: {now:%Y-%m-%d}"),
             Spacer(1, 12), text("1. Emissions Summary (Estimated)", "h3"),
             text(f"Stack emissions monitored via sensors on {gas_cleaner}", "Italic"),
             _table(emissions, colors.darkgreen, colors.lightgrey),
             Spacer(1, 12), text("2. Water Usage & Discharge", "h3"),
-            text(f"Total Water Intake: {random.randint(10000, 50000):,} m³/month"),
-            text(f"Discharge Volume: {random.randint(8000, 45000):,} m³/month"),
+            text(f"Total Water Intake: {run.rng.randint(10000, 50000):,} m³/month"),
+            text(f"Discharge Volume: {run.rng.randint(8000, 45000):,} m³/month"),
             text(f"Discharge Quality: Meets permit requirements (Ref: Permit {run.code}-WQ-101)"),
             Spacer(1, 12), text("3. Waste Management", "h3"),
-            text(f"Slag Produced: {random.randint(1500, 4000):,} tons/month ({slag})"),
-            text(f"Hazardous Waste Disposed: {random.uniform(1, 5):.1f} tons/month (Manifest ID: WST-{run.code}-{period_code})"),
-            text(f"Recycled Materials: {random.uniform(10, 50):.1f} tons/month (Cardboard, Scrap Metal)"),
+            text(f"Slag Produced: {run.rng.randint(1500, 4000):,} tons/month ({slag})"),
+            text(f"Hazardous Waste Disposed: {run.rng.uniform(1, 5):.1f} tons/month (Manifest ID: WST-{run.code}-{period_code})"),
+            text(f"Recycled Materials: {run.rng.uniform(10, 50):.1f} tons/month (Cardboard, Scrap Metal)"),
         ])
         run.add_file(path, f"Monthly environmental summary report for {period:%B %Y}.", period_code, tags=[gas_cleaner])
 
 
 def write_incident_files(run: SiteRun, days: int = 90) -> None:
-    start = datetime.now() - timedelta(days=days)
+    start = run.as_of - timedelta(days=days)
     incident_types = (
         "Near Miss", "First Aid Injury", "Medical Treatment Injury", "Lost Time Injury",
         "Property Damage", "Environmental Spill",
     )
-    for _ in range(random.randint(10, 25)):
+    for _ in range(run.rng.randint(10, 25)):
         incident_id = run.event_id("HSE")
-        run.incidents.append(incident_id)
-        date = start + timedelta(days=random.randrange(days), hours=random.randint(6, 20))
-        kind = random.choice(incident_types)
+        date = start + timedelta(days=run.rng.randrange(days), hours=run.rng.randint(6, 20))
+        kind = run.rng.choice(incident_types)
         severities = ["Minor", "Moderate", "Serious"]
         if kind == "Near Miss":
             severities = ["Minor"]
         elif "Injury" not in kind:
             severities.append("Major")
-        severity = random.choice(severities)
-        area = random.choice(list(run.site.areas))
+        severity = run.rng.choice(severities)
+        area = run.rng.choice(list(run.site.areas))
         location = f"{run.site.areas[area]} Area"
-        tag = run.random_tag() if random.random() < 0.7 else "N/A"
-        people = ", ".join(random.choices(ROLES, k=random.randint(1, 3)))
-        hazard = random.choice(HAZARDS)
-        reporter = random.choice(_SUPERVISORS)
+        local_equipment = [item.tag for item in run.equipment if item.tag.split("-")[1] == area]
+        tag = run.rng.choice(local_equipment) if local_equipment and run.rng.random() < 0.7 else "N/A"
+        people = ", ".join(run.rng.choices(ROLES, k=run.rng.randint(1, 3)))
+        hazard = run.rng.choice(HAZARDS)
+        reporter = run.rng.choice(_SUPERVISORS)
         description = f"Incident Type: {kind}. Severity: {severity}. Hazard: {hazard}."
         if kind == "Near Miss":
             description += f" Personnel [{people}] narrowly avoided the hazard near {tag} in {location}."
@@ -261,23 +265,22 @@ def write_incident_files(run: SiteRun, days: int = 90) -> None:
             if severity == "Serious":
                 description += " Medical transport required."
         elif kind == "Property Damage":
-            description += f" Damage to {tag}. Estimated cost: ${random.randint(500, 50000)}."
+            description += f" Damage to {tag}. Estimated cost: ${run.rng.randint(500, 50000)}."
         elif kind == "Environmental Spill":
-            material = random.choice(("hydraulic oil", "lubricant", "process water"))
+            material = run.rng.choice(("hydraulic oil", "lubricant", "process water"))
             description += f" Spill of {material} near {tag}. Contained and cleaned up."
 
         actions = ["Area secured.", "First aid administered."] if "Injury" in kind else ["Area inspected."]
         links = {}
         if severity in ("Serious", "Major") or kind == "Property Damage":
-            action_id = run.event_id("SVC")
-            actions.extend(["Equipment shut down for inspection.", f"Maintenance requested (Ref {action_id})."])
-            # These are placeholder references. The reference's manifest
-            # extraction also repeats the plant prefix on these two fields.
-            links["MWO_ID"] = [f"SVC-{run.code}-{action_id.removeprefix('SVC-')}"]
+            actions.append("Equipment shut down for inspection.")
+            orders = [row["MWO_ID"] for row in run.maintenance if row["EquipmentTag"] == tag]
+            if orders:
+                action_id = run.rng.choice(orders)
+                actions.append(f"See service history record {action_id}.")
+                links["MWO_ID"] = [action_id]
         if severity in ("Serious", "Major"):
-            action_id = run.event_id("REV")
-            actions.append(f"Event review initiated (Ref {action_id}).")
-            links["RCA_ID"] = [f"REV-{run.code}-{action_id.removeprefix('REV-')}"]
+            actions.append("Incident escalated for review.")
 
         doc = Document()
         doc.add_heading(f"Safety Incident File - {run.site.name}", level=1)
@@ -295,15 +298,19 @@ def write_incident_files(run: SiteRun, days: int = 90) -> None:
             doc.add_paragraph(action, style="List Bullet")
         doc.add_heading("Potential Contributing Factors (Initial)", level=2)
         factors = ("Human error", "Equipment malfunction", "Procedure not followed", "Inadequate PPE", "Poor housekeeping")
-        doc.add_paragraph(random.choice(factors), style="List Bullet")
-        if random.random() > 0.5:
-            second_factor = random.choice(("Lack of training", "Communication issue", "Design flaw", "External factor"))
+        doc.add_paragraph(run.rng.choice(factors), style="List Bullet")
+        if run.rng.random() > 0.5:
+            second_factor = run.rng.choice(("Lack of training", "Communication issue", "Design flaw", "External factor"))
             doc.add_paragraph(second_factor, style="List Bullet")
 
         path = run.path("incident_files", f"{incident_id}-incident-file.docx")
         doc.save(str(path))
         run.add_file(path, f"Safety Incident Report for {kind} ({severity}).", f"{date:%Y-%m-%d}",
                      tags=[] if tag == "N/A" else [tag], links=links)
+        run.incidents.append({
+            "IncidentID": incident_id, "Severity": severity, "EquipmentTag": tag,
+            "Date": f"{date:%Y-%m-%d}", "Description": description, **links,
+        })
 
 
 _WORK_INSTRUCTION_TEMPLATES = (
@@ -362,21 +369,21 @@ _WORK_INSTRUCTION_TEMPLATES = (
 
 
 def write_work_instructions(run: SiteRun) -> None:
-    now = datetime.now()
+    now = run.as_of
     revisions: dict[str, set[str]] = defaultdict(set)
-    for _ in range(random.randint(5, 8)):
-        role, task, area, kind, suffix, hazards, steps = random.choice(_WORK_INSTRUCTION_TEMPLATES)
+    for _ in range(run.rng.randint(5, 8)):
+        role, task, area, kind, suffix, hazards, steps = run.rng.choice(_WORK_INSTRUCTION_TEMPLATES)
         options = [equipment.tag for equipment in run.equipment if equipment.kind == kind and equipment.tag.split("-")[1] == area]
-        tag = random.choice(options) if options else run.equipment_tag(area, kind)
+        tag = run.rng.choice(options) if options else run.equipment_tag(area, kind)
         document_id = f"WI-{run.code}-{area}-{suffix}"
-        revision = random.choice([
+        revision = run.rng.choice([
             f"{major}.{minor}" for major in range(1, 6) for minor in range(10)
             if f"{major}.{minor}" not in revisions[document_id]
         ])
         revisions[document_id].add(revision)
-        date = now - timedelta(days=random.randint(30, 365))
+        date = now - timedelta(days=run.rng.randint(30, 365))
         task_location = AREA_NAMES[area] if kind == "ASSAY-EQUIP" else tag
-        ppe = random.choice(("Standard PPE", "Heat resistant PPE", "Aluminized Suit", "Chemical resistant gloves"))
+        ppe = run.rng.choice(("Standard PPE", "Heat resistant PPE", "Aluminized Suit", "Chemical resistant gloves"))
         story = [
             text(f"ForgeField Work Instruction - {run.site.name}", "h1"),
             text(f"Task: {task} ({task_location})", "h2"),
@@ -390,11 +397,13 @@ def write_work_instructions(run: SiteRun) -> None:
         if "(LOTO)" in steps[0]:
             story.append(text(f"Lock-Out/Tag-Out required on {tag}."))
         story.append(text("4. Procedure Steps:", "h3"))
+        batch_id = None
         for index, step in enumerate(steps, start=1):
             if "{BATCH_ID}" in step:
-                step = step.replace("{BATCH_ID}", random.choice(run.batches)["BatchID"])
+                batch_id = run.rng.choice(run.batches)["BatchID"]
+                step = step.replace("{BATCH_ID}", batch_id)
             if "{SI_TARGET}" in step:
-                step = step.replace("{SI_TARGET}", f"{random.uniform(0.5, 1.5)}")
+                step = step.replace("{SI_TARGET}", f"{run.rng.uniform(0.5, 1.5)}")
             step = step.replace("{EQUIP_TAG}", tag).replace("{TE_SENSOR}", sensor_tag(tag, "TE"))
             story.append(text(f"4.{index}. {step}"))
 
@@ -407,45 +416,47 @@ def write_work_instructions(run: SiteRun) -> None:
             story.append(text(f"Spectrometer Operation Instruction (WI-{run.code}-QA-MET-305)"))
         task_slug = "-".join(task.lower().split())
         path = run.path("operations_docs", f"{document_id}-v{revision}-{task_slug}.pdf")
-        write_pdf(path, story)
+        write_pdf(run, path, story)
         run.add_file(path, f"Work instruction for {role} performing {task}.", f"{date:%Y-%m-%d}",
                      tags=[] if kind == "ASSAY-EQUIP" else [tag],
-                     links={"BatchID": [random.choice(run.batches)["BatchID"]]})
+                     links={"BatchID": [batch_id]} if batch_id else {})
 
 
 def write_event_reviews(run: SiteRun, days: int = 90) -> None:
-    now = datetime.now()
-    # In the reference, severity is looked up in the incident ID string.
-    # Generated HSE IDs lack that text, so these never trigger a report.
-    triggers = [identifier for identifier in run.incidents if "Serious" in identifier or "Major" in identifier]
+    now = run.as_of
+    triggers = [
+        row["IncidentID"] for row in run.incidents
+        if row["Severity"] in ("Serious", "Major") and row["EquipmentTag"] != "N/A"
+    ]
     triggers.extend(
-        row["DowntimeID"] for row in run.downtime if row["DurationHours"] > 24 and random.random() < 0.6
+        row["DowntimeID"] for row in run.downtime if row["DurationHours"] > 24 and run.rng.random() < 0.6
     )
     triggers.extend(
         row["MWO_ID"] for row in run.maintenance
-        if (row["Cost"] > 5000 or row["MaintenanceType"] == "Breakdown") and random.random() < 0.5
+        if (row["Cost"] > 5000 or row["MaintenanceType"] == "Breakdown") and run.rng.random() < 0.5
     )
-    for trigger in random.sample(triggers, min(len(triggers), random.randint(5, 10))):
+    for trigger in run.rng.sample(triggers, min(len(triggers), run.rng.randint(5, 10))):
         description, date, tag, links = _review_context(run, trigger)
-        analysis_date = now - timedelta(days=random.randint(0, days // 2))
+        earliest_analysis = max(now.date() - timedelta(days=days // 2), datetime.fromisoformat(date).date())
+        analysis_date = earliest_analysis + timedelta(days=run.rng.randint(0, max(0, (now.date() - earliest_analysis).days)))
         review_id = run.event_id("REV")
-        method = random.choice(("5 Whys", "Fishbone (Ishikawa)", "Fault Tree Analysis (Simplified Text)"))
-        lead = random.choice(_SUPERVISORS)
-        members = random.sample([role for role in ROLES if role != lead], random.randint(2, 4))
+        method = run.rng.choice(("5 Whys", "Fishbone (Ishikawa)", "Fault Tree Analysis (Simplified Text)"))
+        lead = run.rng.choice(_SUPERVISORS)
+        members = run.rng.sample([role for role in ROLES if role != lead], run.rng.randint(2, 4))
         factors = [
-            random.choice(("Component failure", "Incorrect operation", "External factor")),
-            random.choice(("Lack of maintenance", "Inadequate training", "Poor design")),
-            random.choice(("Resource constraints", "Procedure not updated", "Complacency")),
-            random.choice(("Budget cuts", "Management oversight", "Process change ignored")),
-            random.choice(HAZARDS),
+            run.rng.choice(("Component failure", "Incorrect operation", "External factor")),
+            run.rng.choice(("Lack of maintenance", "Inadequate training", "Poor design")),
+            run.rng.choice(("Resource constraints", "Procedure not updated", "Complacency")),
+            run.rng.choice(("Budget cuts", "Management oversight", "Process change ignored")),
+            run.rng.choice(HAZARDS),
         ]
-        root_cause = random.choice(("Lack of communication", "Insufficient review process", "Systemic issue"))
+        root_cause = run.rng.choice(("Lack of communication", "Insufficient review process", "Systemic issue"))
         actions = [
-            f"Update WI-{run.code}-{tag.split('-')[1]}-{random.choice(('TAP', 'LUB', 'ELD'))}-XXX",
-            f"Conduct refresher training for {random.choice(ROLES)}s",
+            f"Update WI-{run.code}-{tag.split('-')[1]}-{run.rng.choice(('TAP', 'LUB', 'ELD'))}-XXX",
+            f"Conduct refresher training for {run.rng.choice(ROLES)}s",
             f"Introduce an enhanced pre-use checklist for {tag}",
             f"Review maintenance schedule for {tag.split('-')[2]}",
-            f"Assign responsibility: {random.choice(members)} by {analysis_date + timedelta(days=30):%Y-%m-%d}",
+            f"Assign responsibility: {run.rng.choice(members)} by {analysis_date + timedelta(days=30):%Y-%m-%d}",
         ]
 
         doc = Document()
@@ -522,6 +533,8 @@ def _review_context(run: SiteRun, trigger: str) -> tuple[str, str, str, dict[str
                 links[key] = [row[field]]
         return description, row["Date"], row["EquipmentTag"], links
 
-    incident = next(record for record in run.inventory if trigger in record["file_path"] and record["category"] == "incident_files")
-    tag = incident["equipment_tags"][0] if incident["equipment_tags"] else run.random_tag()
-    return incident["description"], incident["date_range"], tag, {"IncidentID": [trigger]}
+    incident = next(row for row in run.incidents if row["IncidentID"] == trigger)
+    links = {"IncidentID": [trigger]}
+    if "MWO_ID" in incident:
+        links["MWO_ID"] = incident["MWO_ID"]
+    return incident["Description"], incident["Date"], incident["EquipmentTag"], links
