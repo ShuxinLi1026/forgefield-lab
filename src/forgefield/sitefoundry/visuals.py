@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import random
-from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
@@ -42,11 +40,10 @@ def _draw_card(path: Path, title: str, lines: list[str]) -> None:
 
 
 def _write_flow_overview(run: SiteRun, date: str) -> None:
-    crusher = next(e.tag for e in run.equipment if e.kind == "Crusher")
+    crusher = next(e.tag for e in run.equipment if e.kind == "CRUSH")
     furnace = next(e.tag for e in run.equipment if e.kind == "EAF")
     silo = run.equipment_tag("YRD", "SILO")
     conveyor = run.equipment_tag("YRD", "CONV")
-    weight = sensor_tag(conveyor, "W")
     figure = Figure(figsize=(7, 5))
     chart = figure.subplots()
     chart.set(xlim=(0, 10), ylim=(0, 7), xticks=[], yticks=[],
@@ -60,7 +57,7 @@ def _write_flow_overview(run: SiteRun, date: str) -> None:
     chart.plot([5.5, 7], [4.5, 4.5], "k-", linewidth=2)
     for x, y, label in (
         (2, 4.5, f"{silo}\n(Ore)"), (4.5, 4.5, crusher), (8, 4.5, furnace),
-        (6.25, 4.3, conveyor), (6.5, 5.2, weight),
+        (6.25, 4.3, conveyor), (6.5, 5.2, "Illustrative weight transmitter"),
     ):
         chart.text(x, y, label, ha="center", va="center", fontsize=8)
 
@@ -68,62 +65,40 @@ def _write_flow_overview(run: SiteRun, date: str) -> None:
     with BytesIO() as image:
         figure.savefig(image, format="png", bbox_inches="tight", backend="agg")
         image.seek(0)
-        write_pdf(path, [
+        write_pdf(run, path, [
             text(f"Material Intake Flow Overview - {run.code}", "h1"),
             Spacer(1, 12), PDFImage(image, width=440, height=320),
             text(f"Figure 1: Simplified Process Flow Diagram for {silo} -> {crusher} -> {furnace}.", "Italic"),
         ])
     run.add_file(path, "Simplified P&ID/PFD for the Feed Yard.", date,
-                 tags=[silo, crusher, furnace, conveyor, weight])
-
-
-def _hmi_measurements(equipment: Equipment) -> list[str]:
-    tag = equipment.tag
-    values = []
-    match equipment.kind:
-        case "EAF":
-            values = [
-                ("TE", 1, str(random.randint(1450, 1600)), "°C"),
-                ("W", 1, f"{random.uniform(20, 30):.1f}", "MW"),
-                ("P", 1, f"{random.uniform(95, 115):.0f}", "kPa"),
-            ]
-        case "Crusher":
-            values = [
-                ("W", 1, f"{random.uniform(80, 120):.1f}", "t/h"),
-                ("W", 2, f"{random.uniform(15, 25):.1f}", "MW"),
-                ("V", 1, f"{random.uniform(2, 8):.1f}", "mm/s"),
-            ]
-        case "Refinery":
-            values = [
-                ("TE", 1, str(random.randint(1550, 1650)), "°C"),
-                ("F", 1, f"{random.uniform(450, 550):.0f}", "Nm³/h"),
-            ]
-        case "Boiler":
-            values = [
-                ("TE", 1, str(random.randint(380, 420)), "°C"),
-                ("P", 1, f"{random.uniform(100, 120):.0f}", "kPa"),
-                ("L", 1, f"{random.uniform(60, 90):.0f}", "%"),
-            ]
-    return [f"{sensor_tag(tag, key, index)}: {value} {unit}" for key, index, value, unit in values]
+                 tags=[silo, crusher, furnace, conveyor])
 
 
 def _write_console_view(run: SiteRun, equipment: Equipment) -> None:
-    now = datetime.now()
+    now = run.as_of
     tag = equipment.tag
-    status = random.choice(("RUNNING", "IDLE", "ALARM", "MAINTENANCE"))
+    equipment_alarms = [row for row in run.alarms if row["EquipmentTag"] == tag]
+    equipment_orders = [row for row in run.maintenance if row["EquipmentTag"] == tag]
+    statuses = ["RUNNING", "IDLE"]
+    if equipment_alarms:
+        statuses.append("ALARM")
+    if equipment_orders:
+        statuses.append("MAINTENANCE")
+    status = run.rng.choice(statuses)
+    measurements = [f"{sensor}: {value:.1f} {unit}" for sensor, value, unit in run.latest_telemetry[tag]]
     content = [
-        f"Equipment: {tag} ({equipment.kind})", f"Timestamp: {now:%Y-%m-%d %H:%M:%S}",
-        "--- Key Parameters ---", *_hmi_measurements(equipment), f"Status: {status}", "--- Alarms ---",
+        f"Equipment: {tag} ({equipment.name})", f"Timestamp: {now:%Y-%m-%d %H:%M:%S}",
+        "--- Key Parameters ---", *measurements, f"Status: {status}", "--- Alarms ---",
     ]
     links: dict[str, list[str]] = {"ActiveAlarmID": [], "MWO_ID": []}
     if status == "ALARM":
-        alarm = random.choice(run.alarms)["AlarmID"]
-        kind = random.choice(("Temp High", "Pressure Low", "Overload", "Vibration High"))
-        content.extend([f"Active Alarm ID: {alarm.rsplit('-', 1)[-1]}", f"Alarm Type: {kind}"])
-        links["ActiveAlarmID"].append(alarm)
+        alarm = run.rng.choice(equipment_alarms)
+        identifier = alarm["AlarmID"]
+        content.extend([f"Active Alarm ID: {identifier}", f"Alarm Type: {alarm['AlarmType']}"])
+        links["ActiveAlarmID"].append(identifier)
     elif status == "MAINTENANCE":
-        order = random.choice(run.maintenance)["MWO_ID"]
-        content.append(f"Under Maintenance (Service order: {order.rsplit('-', 1)[-1]})")
+        order = run.rng.choice(equipment_orders)["MWO_ID"]
+        content.append(f"Under Maintenance (Service order: {order})")
         links["MWO_ID"].append(order)
     else:
         content.append("Active Alarms: None")
@@ -133,16 +108,17 @@ def _write_console_view(run: SiteRun, equipment: Equipment) -> None:
 
 
 def write_site_views(run: SiteRun) -> None:
-    date = f"{datetime.now():%Y%m%d}"
+    date = f"{run.as_of:%Y%m%d}"
     _write_flow_overview(run, date)
-    equipment = [e for e in run.equipment if e.kind in ("EAF", "Crusher", "Refinery", "Boiler")]
-    for item in random.sample(equipment, min(3, len(equipment))):
+    equipment = run.equipment
+    for item in run.rng.sample(equipment, min(3, len(equipment))):
         _write_console_view(run, item)
 
-    area = random.choice(list(run.site.areas))
-    order = random.choice(run.maintenance)["MWO_ID"]
-    inspector = random.choice(("Shift Supervisor", "Safety Officer"))
-    gas_sensor = sensor_tag(f"{run.code}-{area}-AREA", "A")
+    area = run.rng.choice(list(run.site.areas))
+    order = run.rng.choice(run.maintenance)["MWO_ID"]
+    inspector = run.rng.choice(("Shift Supervisor", "Safety Officer"))
+    gas_cleaner = next(e.tag for e in run.equipment if e.kind == "GASCLN")
+    gas_sensor = sensor_tag(gas_cleaner, "A")
     path = run.path(FOLDER, f"{run.code}-inspection-card-{date}.png")
     _draw_card(path, "Shift Inspection Card", [
         f"DAILY SAFETY INSPECTION - {run.code}", f"Date: {date}",

@@ -10,6 +10,8 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 
+from .catalog_storage import SavedCatalog, load_faiss_catalog, managed_catalog_name, save_faiss_catalog
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_EMBEDDING = "nomic-embed-text"
@@ -17,9 +19,10 @@ DEFAULT_CHAT_MODEL = "qwen3:0.6b"
 CHROMA_COLLECTION = "forgefield_manualdesk_chunks"
 
 QA_PROMPT = ChatPromptTemplate.from_messages([
-    ("system", "Answer only from the supplied context. Use the exact values and units where applicable. "
-     "If the answer is missing, say it is not present in the uploaded material. Keep the answer concise. "
-     "Reply in the language of the question."),
+    ("system", "Answer only from the supplied passages. Require evidence for the exact item and parameter asked for. "
+     "A value for a different parameter or item does not answer the question. Preserve the stated value and unit. "
+     "If that exact answer is missing, say it is not present in the uploaded material. "
+     "Keep the answer concise and reply in the language of the question."),
     ("human", "Context:\n{context}\n\nQuestion: {question}"),
 ])
 
@@ -49,10 +52,38 @@ class VectorSettings:
     milvus_host: str = "localhost"
     milvus_port: str = "19530"
     milvus_collection: str = "forgefield_manualdesk"
-    milvus_drop_old: bool = False
+
+    def selected_catalog(self, name: str) -> SavedCatalog:
+        """Resolve the exact backend, storage location, and name selected in the workspace."""
+        if self.backend == "faiss":
+            path = self.faiss_directory.strip() or DEFAULT_VECTOR_SETTINGS.faiss_directory
+            location = str(Path(path).expanduser().resolve())
+        elif self.backend == "chroma":
+            if not self.chroma_directory.strip():
+                raise ValueError("In-memory Chroma catalogs have no saved index to delete.")
+            location = str(Path(self.chroma_directory.strip()).expanduser().resolve())
+        elif self.backend == "milvus":
+            location = self.milvus_uri()
+        else:
+            raise ValueError(f"Unknown vector database: {self.backend}")
+        return SavedCatalog(self.backend, location, name.strip())
+
+    def milvus_uri(self) -> str:
+        host = self.milvus_host.strip() or DEFAULT_VECTOR_SETTINGS.milvus_host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = int(self.milvus_port.strip() or DEFAULT_VECTOR_SETTINGS.milvus_port)
+        if not 1 <= port <= 65535:
+            raise ValueError("Milvus port must be between 1 and 65535.")
+        return f"http://{host}:{port}"
 
 
 DEFAULT_VECTOR_SETTINGS = VectorSettings()
+
+
+def final_answer_text(text: str) -> str:
+    """Keep the model's answer when a local server sends think markers as text."""
+    return text.rsplit("</think>", 1)[-1].partition("<think>")[0].strip()
 
 
 class DocumentRAG:
@@ -68,82 +99,154 @@ class DocumentRAG:
         self.embeddings = OllamaEmbeddings(model=embedding_model)
         self.answer_chain = QA_PROMPT | ChatOllama(model=chat_model, temperature=0, reasoning=False) | StrOutputParser()
         self.vector_store = None
+        self.saved_catalog: SavedCatalog | None = None
+        self.catalog_chunks: list[Document] = []
 
     def build(self, chunks: list[Document]) -> None:
-        if not chunks:
+        if not chunks or any(not chunk.page_content.strip() for chunk in chunks):
             raise ValueError("Extract files before building the manual catalog.")
         settings = self.settings
+        saved = None
         if settings.backend == "chroma":
             from langchain_chroma import Chroma
 
-            index = Chroma.from_documents(
-                chunks, self.embeddings, collection_name=CHROMA_COLLECTION,
-                persist_directory=settings.chroma_directory.strip() or None,
+            name = managed_catalog_name(CHROMA_COLLECTION)
+            if settings.chroma_directory.strip():
+                saved = settings.selected_catalog(name)
+            index = Chroma(
+                collection_name=name, embedding_function=self.embeddings,
+                persist_directory=saved.location if saved else None,
             )
+            try:
+                index.add_documents(chunks)
+            except Exception:
+                try:
+                    index.delete_collection()
+                except Exception:
+                    logger.exception("Could not discard incomplete Chroma catalog %s", name)
+                raise
         elif settings.backend == "faiss":
-            from langchain_community.vectorstores import FAISS
-
-            index = FAISS.from_documents(chunks, self.embeddings)
-            index.save_local(
-                settings.faiss_directory.strip() or DEFAULT_VECTOR_SETTINGS.faiss_directory,
-                settings.faiss_index.strip() or DEFAULT_VECTOR_SETTINGS.faiss_index,
-            )
+            name = managed_catalog_name(settings.faiss_index.strip() or DEFAULT_VECTOR_SETTINGS.faiss_index)
+            saved = settings.selected_catalog(name)
+            vectors = self.embeddings.embed_documents([chunk.page_content for chunk in chunks])
+            index = self._make_faiss(chunks, vectors)
+            save_faiss_catalog(saved, self.embedding_model, self.chat_model, chunks, vectors)
         elif settings.backend == "milvus":
             from langchain_milvus import Milvus
 
-            host = settings.milvus_host.strip() or DEFAULT_VECTOR_SETTINGS.milvus_host
-            if ":" in host and not host.startswith("["):
-                host = f"[{host}]"
-            port = int(settings.milvus_port.strip() or DEFAULT_VECTOR_SETTINGS.milvus_port)
-            index = Milvus.from_documents(
-                chunks, self.embeddings,
-                collection_name=settings.milvus_collection.strip() or DEFAULT_VECTOR_SETTINGS.milvus_collection,
-                connection_args={
-                    "uri": f"http://{host}:{port}",
-                    "timeout": 8,
-                },
-                drop_old=settings.milvus_drop_old,
-                enable_dynamic_field=True,
+            name = managed_catalog_name(
+                settings.milvus_collection.strip() or DEFAULT_VECTOR_SETTINGS.milvus_collection, milvus=True,
             )
+            saved = settings.selected_catalog(name)
+            index = Milvus(
+                self.embeddings, collection_name=name,
+                connection_args={"uri": saved.location, "timeout": 8}, enable_dynamic_field=True, auto_id=True,
+            )
+            try:
+                index.add_documents(chunks)
+            except Exception:
+                try:
+                    if index.client.has_collection(name, timeout=8):
+                        index.client.drop_collection(name, timeout=8)
+                except Exception:
+                    logger.exception("Could not discard incomplete Milvus catalog %s", name)
+                raise
         else:
             raise ValueError(f"Unknown vector database: {settings.backend}")
         self.vector_store = index
+        self.saved_catalog = saved
+        self.catalog_chunks = list(chunks)
 
-    def retrieve(self, question: str) -> list[Document]:
+    def _make_faiss(self, chunks, vectors):
+        from langchain_community.vectorstores import FAISS
+
+        return FAISS.from_embeddings(
+            zip((chunk.page_content for chunk in chunks), vectors, strict=True), self.embeddings,
+            metadatas=[chunk.metadata for chunk in chunks],
+        )
+
+    @classmethod
+    def reopen_faiss(cls, directory: str, name: str, chat_model: str | None = None) -> "DocumentRAG":
+        """Reopen a selected catalog with the exact embedding model saved at build time."""
+        settings = VectorSettings(backend="faiss", faiss_directory=directory)
+        saved = settings.selected_catalog(name)
+        embedding_model, saved_chat_model, chunks, vectors = load_faiss_catalog(saved)
+        rag = cls(embedding_model, chat_model or saved_chat_model, settings)
+        rag.vector_store = rag._make_faiss(chunks, vectors)
+        rag.saved_catalog = saved
+        rag.catalog_chunks = chunks
+        return rag
+
+    def retrieve(self, question: str, k: int = 3) -> list[Document]:
         if not question.strip():
             raise ValueError("Enter a question.")
         if self.vector_store is None:
             raise RuntimeError("Build the manual catalog first.")
-        return self.vector_store.similarity_search(question, k=3)
+        return self.vector_store.similarity_search(question, k=k)
 
     def answer_from_index(self, question: str) -> dict:
         try:
-            sources = self.retrieve(question)
+            sources = self.retrieve(question, k=5)
             if not sources:
                 return {"error": "No matching passages in the manual catalog."}
             context = "\n\n".join(
                 f"Source: {Path(chunk.metadata.get('source', '?')).name}\n{chunk.page_content}"
                 for chunk in sources
             )
-            answer = self.answer_chain.invoke({"context": context, "question": question}).strip()
-            return {"query": question, "result": answer, "source_documents": sources}
+            answer = final_answer_text(self.answer_chain.invoke({"context": context, "question": question}))
+            if not answer:
+                raise RuntimeError("The model returned no final answer.")
+            return {
+                "query": question, "result": answer, "source_documents": sources,
+                "citations": [citation_for(chunk) for chunk in sources],
+            }
         except Exception as error:
             logger.exception("RAG query failed")
             return {"error": str(error)}
 
 
+def citation_for(chunk: Document) -> dict:
+    metadata = chunk.metadata
+    raw_pages = metadata.get("pages", metadata.get("page", ""))
+    page_values = raw_pages if isinstance(raw_pages, (list, tuple)) else str(raw_pages).split(",")
+    pages = sorted({int(value) for value in page_values if str(value).strip().isdigit() and int(value) > 0})
+    citation = {
+        "file": Path(metadata.get("image_file") or metadata.get("source") or "Unknown file").name,
+        "pages": pages,
+        "section": metadata.get("section"),
+        "paragraph": metadata.get("paragraph"),
+        "passage": metadata.get("chunk"),
+        "quote": metadata.get("quote") or chunk.page_content,
+    }
+    if "paragraph_end" in metadata:
+        citation["paragraph_end"] = metadata["paragraph_end"]
+    return citation
+
+
 def format_answer(result: dict) -> str:
     if "error" in result:
         return f"❌ {result['error']}"
-    answer = result["result"].replace("<think>", "").replace("</think>", "").strip()
+    answer = final_answer_text(result["result"])
     sources = []
-    for rank, chunk in enumerate(result["source_documents"][:2], start=1):
-        is_image = chunk.metadata.get("type") == "image_description"
-        filename = Path(chunk.metadata.get("source", "?")).name
-        if is_image:
-            filename = chunk.metadata.get("image_file", filename)
-        kind = "Img" if is_image else "Doc"
-        sources.append(f"- {kind} *{filename}* (match {rank}): _{chunk.page_content[:70]}..._")
+    citations = result.get("citations")
+    if citations is None:
+        citations = [citation_for(chunk) for chunk in result.get("source_documents", [])]
+    for rank, source in enumerate(citations, start=1):
+        location = []
+        if source["pages"]:
+            word = "Page" if len(source["pages"]) == 1 else "Pages"
+            location.append(f"{word} {', '.join(map(str, source['pages']))}")
+        if source["section"]:
+            location.append(f"Section {source['section']}")
+        if source.get("paragraph_end"):
+            location.append(f"Paragraphs {source['paragraph']}–{source['paragraph_end']}")
+        elif source["paragraph"]:
+            location.append(f"Paragraph {source['paragraph']}")
+        if not location and source.get("passage"):
+            location.append(f"Passage {source['passage']}")
+        detail = f" · {' · '.join(location)}" if location else ""
+        quote = "\n".join(f"> {line}" for line in source["quote"].splitlines())
+        sources.append(f"{rank}. **{source['file']}**{detail}\n\n{quote}")
     if sources:
-        answer += "\n\n**Sources:**\n" + "\n".join(sources)
+        answer += "\n\n**Sources:**\n\n" + "\n\n".join(sources)
     return answer.strip() or "No answer was returned."

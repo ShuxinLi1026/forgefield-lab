@@ -1,6 +1,5 @@
 """Extract the source chunks used by the Manual Desk catalog."""
 
-import logging
 import re
 from datetime import datetime
 from functools import cached_property
@@ -8,8 +7,6 @@ from pathlib import Path
 
 from langchain_core.documents import Document
 from PIL import Image
-
-logger = logging.getLogger(__name__)
 
 DOCUMENT_EXTENSIONS = (".pdf", ".csv", ".txt", ".md")
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
@@ -23,6 +20,10 @@ def clean_description(text: str) -> str:
     text = re.sub(r"<[^>]+>", " ", text)
     text = re.sub(r"\*\*\s*\*\*|__\s*__", "", text)
     return " ".join(text.split())
+
+
+def _meaningful(text: str) -> bool:
+    return any(character.isalnum() for character in text)
 
 
 class DocumentProcessor:
@@ -95,16 +96,27 @@ class DocumentProcessor:
         timestamp = datetime.now().isoformat()
         chunks = []
         for number, chunk in enumerate(self.chunker.chunk(doc), start=1):
+            quote = chunk.text.strip()
             content = self.chunker.contextualize(chunk).strip()
-            if content:
+            if _meaningful(quote):
+                items = chunk.meta.doc_items or []
+                pages = sorted({entry.page_no for item in items for entry in item.prov if entry.page_no > 0})
+                metadata = {
+                    "source": path.name, "type": "document", "timestamp": timestamp,
+                    "chunk": number, "quote": quote,
+                }
+                if pages:
+                    metadata["pages"] = ",".join(map(str, pages))
+                if chunk.meta.headings:
+                    metadata["section"] = " > ".join(chunk.meta.headings)
+                if path.suffix.lower() == ".txt" and items:
+                    paragraphs = [int(item.self_ref.rsplit("/", 1)[-1]) + 1 for item in items]
+                    metadata["paragraph"] = min(paragraphs)
+                    if max(paragraphs) > metadata["paragraph"]:
+                        metadata["paragraph_end"] = max(paragraphs)
                 chunks.append(Document(
                     page_content=content,
-                    metadata={
-                        "source": path.name,
-                        "type": "document",
-                        "timestamp": timestamp,
-                        "chunk": number,
-                    },
+                    metadata=metadata,
                 ))
         if not chunks:
             raise ValueError(f"No content extracted from {path.name}.")
@@ -138,25 +150,26 @@ class DocumentProcessor:
 
     def process_image(self, path: str | Path) -> Document:
         path = Path(path)
+        with Image.open(path) as image:
+            rgb = image.convert("RGB")
+            if "A" in image.getbands() or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                # Composite transparent pixels over white, as in the model input.
+                rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
+            if all(high - low <= 2 for low, high in rgb.getextrema()):
+                raise ValueError(f"Image is blank: {path.name}.")
+
+        content = self._image_text(path)
+        tokens = re.findall(r"\S+", content)
+        if not _meaningful(content) or (len(tokens) >= 8 and len(set(tokens)) == 1):
+            raise ValueError(f"No meaningful content extracted from {path.name}.")
         metadata = {
-            "source": str(path),
+            "source": path.name,
             "image_file": path.name,
             "type": "image_description",
             "vision_model": "SmolDocling",
             "timestamp": datetime.now().isoformat(),
+            "quote": content,
+            "pages": "1",
         }
-        try:
-            with Image.open(path) as image:
-                image.verify()
-            content = self._image_text(path)
-        except Exception:
-            logger.exception("SmolDocling could not process %s", path.name)
-            content = ""
-        if not content:
-            content = (
-                f"This image appears to be an industrial diagram or schematic labeled '{path.name}'. "
-                "It likely shows industrial equipment, process flow, or system architecture relevant "
-                "to industrial operations."
-            )
-            metadata["note"] = "Placeholder description - SmolDocling processing did not yield extractable content"
         return Document(page_content=content, metadata=metadata)
