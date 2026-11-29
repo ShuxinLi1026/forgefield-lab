@@ -1,4 +1,4 @@
-"""Load documents and images into the source chunks used by IDOCA."""
+"""Extract the source chunks used by the Manual Desk catalog."""
 
 import logging
 import re

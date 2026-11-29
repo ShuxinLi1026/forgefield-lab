@@ -1,4 +1,4 @@
-"""Numerical analysis and Plotly figures for ITISA."""
+"""Numerical analysis and Plotly figures for ForgeField Trend Desk."""
 
 from dataclasses import dataclass
 from itertools import combinations

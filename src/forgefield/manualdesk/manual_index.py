@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_EMBEDDING = "nomic-embed-text"
 DEFAULT_CHAT_MODEL = "qwen3:0.6b"
+CHROMA_COLLECTION = "forgefield_manualdesk_chunks"
 
 QA_PROMPT = ChatPromptTemplate.from_messages([
     ("system", "Answer only from the supplied context. Use the exact values and units where applicable. "
@@ -42,13 +43,16 @@ def model_choices() -> tuple[list[str], list[str]]:
 @dataclass(frozen=True)
 class VectorSettings:
     backend: str = "chroma"
-    chroma_directory: str = "./chroma_db"
-    faiss_directory: str = "./faiss_indexes"
-    faiss_index: str = "industrial_data"
+    chroma_directory: str = "./forgefield-manual-index/chroma"
+    faiss_directory: str = "./forgefield-manual-index/faiss"
+    faiss_index: str = "manualdesk_catalog"
     milvus_host: str = "localhost"
     milvus_port: str = "19530"
-    milvus_collection: str = "industrial_docs"
+    milvus_collection: str = "forgefield_manualdesk"
     milvus_drop_old: bool = False
+
+
+DEFAULT_VECTOR_SETTINGS = VectorSettings()
 
 
 class DocumentRAG:
@@ -56,7 +60,7 @@ class DocumentRAG:
         self,
         embedding_model: str = DEFAULT_EMBEDDING,
         chat_model: str = DEFAULT_CHAT_MODEL,
-        settings: VectorSettings = VectorSettings(),
+        settings: VectorSettings = DEFAULT_VECTOR_SETTINGS,
     ):
         self.embedding_model = embedding_model
         self.chat_model = chat_model
@@ -67,13 +71,13 @@ class DocumentRAG:
 
     def build(self, chunks: list[Document]) -> None:
         if not chunks:
-            raise ValueError("Process documents before initializing the knowledge base.")
+            raise ValueError("Extract files before building the manual catalog.")
         settings = self.settings
         if settings.backend == "chroma":
             from langchain_chroma import Chroma
 
             index = Chroma.from_documents(
-                chunks, self.embeddings, collection_name="industrial_rag_v1",
+                chunks, self.embeddings, collection_name=CHROMA_COLLECTION,
                 persist_directory=settings.chroma_directory.strip() or None,
             )
         elif settings.backend == "faiss":
@@ -81,19 +85,19 @@ class DocumentRAG:
 
             index = FAISS.from_documents(chunks, self.embeddings)
             index.save_local(
-                settings.faiss_directory.strip() or "./faiss_indexes",
-                settings.faiss_index.strip() or "industrial_data",
+                settings.faiss_directory.strip() or DEFAULT_VECTOR_SETTINGS.faiss_directory,
+                settings.faiss_index.strip() or DEFAULT_VECTOR_SETTINGS.faiss_index,
             )
         elif settings.backend == "milvus":
             from langchain_milvus import Milvus
 
-            host = settings.milvus_host.strip() or "localhost"
+            host = settings.milvus_host.strip() or DEFAULT_VECTOR_SETTINGS.milvus_host
             if ":" in host and not host.startswith("["):
                 host = f"[{host}]"
-            port = int(settings.milvus_port.strip() or "19530")
+            port = int(settings.milvus_port.strip() or DEFAULT_VECTOR_SETTINGS.milvus_port)
             index = Milvus.from_documents(
                 chunks, self.embeddings,
-                collection_name=settings.milvus_collection.strip() or "industrial_docs",
+                collection_name=settings.milvus_collection.strip() or DEFAULT_VECTOR_SETTINGS.milvus_collection,
                 connection_args={
                     "uri": f"http://{host}:{port}",
                     "timeout": 8,
@@ -109,14 +113,14 @@ class DocumentRAG:
         if not question.strip():
             raise ValueError("Enter a question.")
         if self.vector_store is None:
-            raise RuntimeError("RAG system is not initialized.")
+            raise RuntimeError("Build the manual catalog first.")
         return self.vector_store.similarity_search(question, k=3)
 
-    def query(self, question: str) -> dict:
+    def answer_from_index(self, question: str) -> dict:
         try:
             sources = self.retrieve(question)
             if not sources:
-                return {"error": "No matching chunks found in the knowledge base."}
+                return {"error": "No matching passages in the manual catalog."}
             context = "\n\n".join(
                 f"Source: {Path(chunk.metadata.get('source', '?')).name}\n{chunk.page_content}"
                 for chunk in sources
@@ -142,4 +146,4 @@ def format_answer(result: dict) -> str:
         sources.append(f"- {kind} *{filename}* (match {rank}): _{chunk.page_content[:70]}..._")
     if sources:
         answer += "\n\n**Sources:**\n" + "\n".join(sources)
-    return answer.strip() or "Received an empty answer from RAG."
+    return answer.strip() or "No answer was returned."

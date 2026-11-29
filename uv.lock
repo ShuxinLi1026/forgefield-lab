@@ -3,8 +3,8 @@ revision = 5
 requires-python = "==3.11.*"
 resolution-markers = [
     "python_full_version >= '3.11.5' and sys_platform == 'win32'",
-    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version >= '3.11.5' and sys_platform == 'linux'",
+    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version < '3.11.5' and sys_platform == 'linux'",
 ]
 supported-markers = [
@@ -806,6 +806,92 @@ wheels = [
 ]
 
 [[package]]
+name = "forgefield-lab"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "pandas" },
+    { name = "plotly" },
+]
+
+[package.optional-dependencies]
+local-vectors = [
+    { name = "milvus-lite" },
+    { name = "pymilvus" },
+]
+manuals = [
+    { name = "chromadb" },
+    { name = "docling", extra = ["vlm"] },
+    { name = "faiss-cpu" },
+    { name = "gradio" },
+    { name = "langchain-chroma" },
+    { name = "langchain-community" },
+    { name = "langchain-core" },
+    { name = "langchain-milvus" },
+    { name = "langchain-ollama" },
+    { name = "langgraph" },
+    { name = "ollama" },
+    { name = "pillow" },
+    { name = "pymilvus" },
+    { name = "transformers" },
+]
+simulation = [
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "openpyxl" },
+    { name = "pillow" },
+    { name = "python-docx" },
+    { name = "python-pptx" },
+    { name = "reportlab" },
+]
+trends = [
+    { name = "gradio" },
+    { name = "numpy" },
+    { name = "ollama" },
+    { name = "python-dotenv" },
+    { name = "scikit-learn" },
+    { name = "smolagents", extra = ["litellm"] },
+    { name = "statsmodels" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "chromadb", marker = "extra == 'manuals'", specifier = ">=1,<2" },
+    { name = "docling", extras = ["vlm"], marker = "extra == 'manuals'", specifier = ">=2.154,<2.155" },
+    { name = "faiss-cpu", marker = "extra == 'manuals'", specifier = ">=1.9,<2" },
+    { name = "gradio", marker = "extra == 'manuals'", specifier = ">=5.49,<6" },
+    { name = "gradio", marker = "extra == 'trends'", specifier = ">=5.49,<6" },
+    { name = "langchain-chroma", marker = "extra == 'manuals'", specifier = ">=1,<2" },
+    { name = "langchain-community", marker = "extra == 'manuals'", specifier = ">=0.4,<1" },
+    { name = "langchain-core", marker = "extra == 'manuals'", specifier = ">=1,<2" },
+    { name = "langchain-milvus", marker = "extra == 'manuals'", specifier = ">=0.4,<1" },
+    { name = "langchain-ollama", marker = "extra == 'manuals'", specifier = ">=1,<2" },
+    { name = "langgraph", marker = "extra == 'manuals'", specifier = ">=1,<2" },
+    { name = "matplotlib", marker = "extra == 'simulation'", specifier = ">=3.8,<4" },
+    { name = "milvus-lite", marker = "extra == 'local-vectors'", specifier = ">=3.2,<4" },
+    { name = "numpy", marker = "extra == 'simulation'", specifier = ">=1.26,<3" },
+    { name = "numpy", marker = "extra == 'trends'", specifier = ">=1.26,<3" },
+    { name = "ollama", marker = "extra == 'manuals'", specifier = ">=0.5,<1" },
+    { name = "ollama", marker = "extra == 'trends'", specifier = ">=0.5,<1" },
+    { name = "openpyxl", marker = "extra == 'simulation'", specifier = ">=3.1,<4" },
+    { name = "pandas", specifier = ">=2.2,<3" },
+    { name = "pillow", marker = "extra == 'manuals'", specifier = ">=11,<13" },
+    { name = "pillow", marker = "extra == 'simulation'", specifier = ">=11,<13" },
+    { name = "plotly", specifier = ">=6,<7" },
+    { name = "pymilvus", marker = "extra == 'local-vectors'", specifier = ">=3,<4" },
+    { name = "pymilvus", marker = "extra == 'manuals'", specifier = ">=3,<4" },
+    { name = "python-docx", marker = "extra == 'simulation'", specifier = ">=1.1,<2" },
+    { name = "python-dotenv", marker = "extra == 'trends'", specifier = ">=1,<2" },
+    { name = "python-pptx", marker = "extra == 'simulation'", specifier = ">=1,<2" },
+    { name = "reportlab", marker = "extra == 'simulation'", specifier = ">=4,<5" },
+    { name = "scikit-learn", marker = "extra == 'trends'", specifier = ">=1.6,<2" },
+    { name = "smolagents", extras = ["litellm"], marker = "extra == 'trends'", specifier = ">=1.26,<2" },
+    { name = "statsmodels", marker = "extra == 'trends'", specifier = ">=0.14,<1" },
+    { name = "transformers", marker = "extra == 'manuals'", specifier = ">=4.57,<6" },
+]
+provides-extras = ["trends", "manuals", "simulation", "local-vectors"]
+
+[[package]]
 name = "formulaic"
 version = "1.2.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1118,92 +1204,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/e4/06/b56dfa750b44e8615
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8a/db/55a262f3606bebcae07cc14095338471ad7c0bbcaa37707e6f0ee49725b7/importlib_resources-7.1.0-py3-none-any.whl", hash = "sha256:1bd7b48b4088eddb2cd16382150bb515af0bd2c70128194392725f82ad2c96a1", size = 37232, upload-time = "2026-04-12T16:36:08.219Z" },
 ]
-
-[[package]]
-name = "industrial-agents-repro"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "pandas" },
-    { name = "plotly" },
-]
-
-[package.optional-dependencies]
-generator = [
-    { name = "matplotlib" },
-    { name = "numpy" },
-    { name = "openpyxl" },
-    { name = "pillow" },
-    { name = "python-docx" },
-    { name = "python-pptx" },
-    { name = "reportlab" },
-]
-idoca = [
-    { name = "chromadb" },
-    { name = "docling", extra = ["vlm"] },
-    { name = "faiss-cpu" },
-    { name = "gradio" },
-    { name = "langchain-chroma" },
-    { name = "langchain-community" },
-    { name = "langchain-core" },
-    { name = "langchain-milvus" },
-    { name = "langchain-ollama" },
-    { name = "langgraph" },
-    { name = "ollama" },
-    { name = "pillow" },
-    { name = "pymilvus" },
-    { name = "transformers" },
-]
-itisa = [
-    { name = "gradio" },
-    { name = "numpy" },
-    { name = "ollama" },
-    { name = "python-dotenv" },
-    { name = "scikit-learn" },
-    { name = "smolagents", extra = ["litellm"] },
-    { name = "statsmodels" },
-]
-milvus-local = [
-    { name = "milvus-lite" },
-    { name = "pymilvus" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "chromadb", marker = "extra == 'idoca'", specifier = ">=1,<2" },
-    { name = "docling", extras = ["vlm"], marker = "extra == 'idoca'", specifier = ">=2.154,<2.155" },
-    { name = "faiss-cpu", marker = "extra == 'idoca'", specifier = ">=1.9,<2" },
-    { name = "gradio", marker = "extra == 'idoca'", specifier = ">=5.49,<6" },
-    { name = "gradio", marker = "extra == 'itisa'", specifier = ">=5.49,<6" },
-    { name = "langchain-chroma", marker = "extra == 'idoca'", specifier = ">=1,<2" },
-    { name = "langchain-community", marker = "extra == 'idoca'", specifier = ">=0.4,<1" },
-    { name = "langchain-core", marker = "extra == 'idoca'", specifier = ">=1,<2" },
-    { name = "langchain-milvus", marker = "extra == 'idoca'", specifier = ">=0.4,<1" },
-    { name = "langchain-ollama", marker = "extra == 'idoca'", specifier = ">=1,<2" },
-    { name = "langgraph", marker = "extra == 'idoca'", specifier = ">=1,<2" },
-    { name = "matplotlib", marker = "extra == 'generator'", specifier = ">=3.8,<4" },
-    { name = "milvus-lite", marker = "extra == 'milvus-local'", specifier = ">=3.2,<4" },
-    { name = "numpy", marker = "extra == 'generator'", specifier = ">=1.26,<3" },
-    { name = "numpy", marker = "extra == 'itisa'", specifier = ">=1.26,<3" },
-    { name = "ollama", marker = "extra == 'idoca'", specifier = ">=0.5,<1" },
-    { name = "ollama", marker = "extra == 'itisa'", specifier = ">=0.5,<1" },
-    { name = "openpyxl", marker = "extra == 'generator'", specifier = ">=3.1,<4" },
-    { name = "pandas", specifier = ">=2.2,<3" },
-    { name = "pillow", marker = "extra == 'generator'", specifier = ">=11,<13" },
-    { name = "pillow", marker = "extra == 'idoca'", specifier = ">=11,<13" },
-    { name = "plotly", specifier = ">=6,<7" },
-    { name = "pymilvus", marker = "extra == 'idoca'", specifier = ">=3,<4" },
-    { name = "pymilvus", marker = "extra == 'milvus-local'", specifier = ">=3,<4" },
-    { name = "python-docx", marker = "extra == 'generator'", specifier = ">=1.1,<2" },
-    { name = "python-dotenv", marker = "extra == 'itisa'", specifier = ">=1,<2" },
-    { name = "python-pptx", marker = "extra == 'generator'", specifier = ">=1,<2" },
-    { name = "reportlab", marker = "extra == 'generator'", specifier = ">=4,<5" },
-    { name = "scikit-learn", marker = "extra == 'itisa'", specifier = ">=1.6,<2" },
-    { name = "smolagents", extras = ["litellm"], marker = "extra == 'itisa'", specifier = ">=1.26,<2" },
-    { name = "statsmodels", marker = "extra == 'itisa'", specifier = ">=0.14,<1" },
-    { name = "transformers", marker = "extra == 'idoca'", specifier = ">=4.57,<6" },
-]
-provides-extras = ["itisa", "idoca", "generator", "milvus-local"]
 
 [[package]]
 name = "interface-meta"

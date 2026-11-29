@@ -6,14 +6,15 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from industrial_agents.generator import generate_dataset
+from forgefield.sitefoundry import simulate_sites
+from forgefield.sitefoundry.model import SITES
 
 
 _EXTRA = ("docx", "matplotlib", "openpyxl", "PIL", "pptx", "reportlab")
 
 
-@unittest.skipUnless(all(importlib.util.find_spec(module) for module in _EXTRA), "Install the generator extra")
-class GeneratorTests(unittest.TestCase):
+@unittest.skipUnless(all(importlib.util.find_spec(module) for module in _EXTRA), "Install the simulation extra")
+class SiteFoundryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
@@ -22,20 +23,28 @@ class GeneratorTests(unittest.TestCase):
         previous_state = random.getstate()
         try:
             random.seed(1729)
-            index = generate_dataset(cls.root)
+            index = simulate_sites(cls.root)
         finally:
             random.setstate(previous_state)
         cls.inventory = json.loads(index.read_text(encoding="utf-8"))
 
-    def test_three_plants_have_the_reference_materials_and_valid_paths(self):
+    def test_sites_have_all_material_categories_and_valid_paths(self):
         categories = {
-            "Sensor_Data", "Operational_Logs", "Downtime_Logs", "Lab_Analysis",
-            "Reports_SOPs", "Environmental_Data", "Diagrams_Visuals", "Safety_Data", "RCA_Reports",
+            "telemetry", "operations", "interruptions", "assay", "operations_docs",
+            "emissions", "site_views", "incident_files", "event_review",
         }
         formats = {"CSV", "XLSX", "JSON", "PDF", "DOCX", "PNG", "PPTX"}
-        self.assertEqual({entry["plant_code"] for entry in self.inventory}, {"ENP", "ENS", "ENK"})
-        for plant in ("ENP", "ENS", "ENK"):
-            records = [entry for entry in self.inventory if entry["plant_code"] == plant]
+        layouts = {
+            "RVM": "YRD MLT RFL POUR FUM SRV QA WRK STO",
+            "RGH": "YRD MLT RFL FUM SRV QA WRK",
+            "BXC": "YRD MLT FUM SRV RES QA WRK",
+        }
+        site_codes = set(layouts)
+        self.assertEqual({code: " ".join(site.areas) for code, site in SITES.items()}, layouts)
+        self.assertTrue((self.root / "site_manifest.json").exists())
+        self.assertEqual({entry["plant_code"] for entry in self.inventory}, site_codes)
+        for site in site_codes:
+            records = [entry for entry in self.inventory if entry["plant_code"] == site]
             self.assertEqual({entry["category"] for entry in records}, categories)
             self.assertEqual({entry["file_format"] for entry in records}, formats)
 
@@ -47,20 +56,25 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(path.suffix[1:].upper(), entry["file_format"])
             self.assertTrue(entry["date_range"])
             self.assertTrue(all(tag.startswith(entry["plant_code"] + "-") for tag in entry["equipment_tags"]))
+            self.assertTrue(
+                all(tag.split("-")[1] in "YRD MLT RFL POUR FUM SRV RES QA WRK STO".split()
+                    for tag in entry["equipment_tags"])
+            )
             paths.append(entry["file_path"])
         self.assertEqual(paths, sorted(paths))
+        self.assertEqual(len(paths), len(set(paths)))
         self.assertEqual(set(paths), {
             path.relative_to(self.root).as_posix()
             for path in self.root.glob("*/*/*") if path.is_file()
         })
 
-    def test_reference_sensor_layout_and_sampling(self):
+    def test_telemetry_layout_and_sampling(self):
         import pandas as pd
         from openpyxl import load_workbook
 
         furnace_counts = Counter()
         for entry in self.inventory:
-            if entry["category"] != "Sensor_Data" or entry["file_format"] != "CSV":
+            if entry["category"] != "telemetry" or entry["file_format"] != "CSV":
                 continue
             path = self.root / entry["file_path"]
             table = pd.read_csv(path, parse_dates=["timestamp"])
@@ -68,7 +82,9 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(len(table), 673)
             self.assertTrue((interval == pd.Timedelta(minutes=15)).all())
             equipment_tag = entry["equipment_tags"][0]
+            self.assertTrue(path.name.startswith(f"{equipment_tag}-telemetry-"))
             if "-EAF" in equipment_tag:
+                self.assertTrue(equipment_tag.startswith(entry["plant_code"] + "-MLT-EAF"))
                 furnace_counts[entry["plant_code"]] += 1
                 suffixes = ["TE-001", "P-001", "W-001", "I-001", "W-002"]
                 points = [f"{equipment_tag}-{suffix}" for suffix in suffixes]
@@ -85,7 +101,7 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(xlsx.active.max_column, len(table.columns))
             finally:
                 xlsx.close()
-        self.assertEqual(furnace_counts, {"ENP": 2, "ENS": 2, "ENK": 1})
+        self.assertEqual(furnace_counts, {"RVM": 2, "RGH": 2, "BXC": 1})
 
     def test_reports_link_to_rows_and_have_readable_files(self):
         from docx import Document
@@ -93,12 +109,13 @@ class GeneratorTests(unittest.TestCase):
         from PIL import Image
         from pptx import Presentation
 
-        plant = self.root / "ENP"
-        alarm_path = next(plant.glob("Operational_Logs/*AlarmRecords*.json"))
+        site_root = self.root / "RVM"
+        alarm_path = next(site_root.glob("operations/*-signal-history-*.json"))
         alarms = {row["AlarmID"]: row for row in json.loads(alarm_path.read_text())}
+        self.assertTrue(all(identifier.startswith("SIG-RVM-") for identifier in alarms))
 
         def sheet_rows(pattern):
-            workbook = load_workbook(next(plant.glob(pattern)), read_only=True)
+            workbook = load_workbook(next(site_root.glob(pattern)), read_only=True)
             try:
                 values = workbook.active.values
                 header = next(values)
@@ -106,11 +123,12 @@ class GeneratorTests(unittest.TestCase):
             finally:
                 workbook.close()
 
-        downtime = {row["DowntimeID"]: row for row in sheet_rows("Operational_Logs/*DowntimeLog*.xlsx")}
-        orders = {row["MWO_ID"]: row for row in sheet_rows("Operational_Logs/*MaintenanceLog*.xlsx")}
-        batches = {row["BatchID"]: row for row in sheet_rows("Operational_Logs/*BatchReports*.xlsx")}
-        lab_rows = sheet_rows("Lab_Analysis/*LabAnalysis*.xlsx")
+        downtime = {row["DowntimeID"]: row for row in sheet_rows("operations/*-interruption-ledger-*.xlsx")}
+        orders = {row["MWO_ID"]: row for row in sheet_rows("operations/*-service-orders-*.xlsx")}
+        batches = {row["BatchID"]: row for row in sheet_rows("operations/*-lot-journal-*.xlsx")}
+        lab_rows = sheet_rows("assay/*-assay-sheet-*.xlsx")
         self.assertEqual({row["ProductionBatchID"] for row in lab_rows}, batches.keys())
+        self.assertTrue(all(identifier.startswith("LOT-RVM-") for identifier in batches))
 
         linked_downtime = [row for row in downtime.values() if row["TriggeringAlarmID"]]
         self.assertTrue(linked_downtime)
@@ -123,27 +141,29 @@ class GeneratorTests(unittest.TestCase):
         for row in linked_orders:
             self.assertEqual(downtime[row["RelatedDowntimeID"]]["RelatedMWO_ID"], row["MWO_ID"])
 
-        rca = next(entry for entry in self.inventory if entry["plant_code"] == "ENP"
-                   and entry["category"] == "RCA_Reports" and entry["file_format"] == "DOCX")
-        rca_path = self.root / rca["file_path"]
-        paragraphs = [paragraph.text for paragraph in Document(str(rca_path)).paragraphs]
+        review = next(entry for entry in self.inventory if entry["plant_code"] == "RVM"
+                      and entry["category"] == "event_review" and entry["file_format"] == "DOCX")
+        review_path = self.root / review["file_path"]
+        paragraphs = [paragraph.text for paragraph in Document(str(review_path)).paragraphs]
+        self.assertIn("Rivermere Works", paragraphs[0])
         trigger = next(line.split(": ", 1)[1] for line in paragraphs if line.startswith("Triggering Event ID: "))
-        records, key = (downtime, "DowntimeID") if trigger.startswith("DWT-") else (orders, "MWO_ID")
-        self.assertIn(trigger, rca["linked_ids"][key])
+        records, key = (downtime, "DowntimeID") if trigger.startswith("INT-") else (orders, "MWO_ID")
+        self.assertIn(trigger, review["linked_ids"][key])
         tag = records[trigger]["EquipmentTag"]
-        self.assertEqual(rca["equipment_tags"], [tag])
-        self.assertTrue(any(plant.glob(f"Sensor_Data/{tag}_sensor_data_*.csv")))
+        self.assertEqual(review["equipment_tags"], [tag])
+        self.assertTrue(any(site_root.glob(f"telemetry/{tag}-telemetry-*.csv")))
 
-        summary = next(plant.glob(f"RCA_Reports/{rca_path.name.split('_')[0]}_RCASummary.pptx"))
+        summary = review_path.with_name(review_path.name.replace("-causal-review.docx", "-review-deck.pptx"))
         slides = Presentation(str(summary)).slides
         self.assertEqual(len(slides), 4)
         self.assertIn(trigger, slides[0].shapes.title.text)
-        with Image.open(next(plant.glob("Diagrams_Visuals/*Safety_Checklist*.png"))) as image:
+        with Image.open(next(site_root.glob("site_views/*-inspection-card-*.png"))) as image:
             self.assertEqual(image.size, (800, 600))
             image.verify()
-        sop = next(plant.glob("Reports_SOPs/SOP-*.pdf"))
-        self.assertTrue(sop.read_bytes().startswith(b"%PDF-"))
-        self.assertTrue(sop.read_bytes().rstrip().endswith(b"%%EOF"))
+        instruction = next(site_root.glob("operations_docs/WI-*.pdf"))
+        self.assertIn(instruction.name.split("-")[2], {"MLT", "YRD", "QA", "RFL"})
+        self.assertTrue(instruction.read_bytes().startswith(b"%PDF-"))
+        self.assertTrue(instruction.read_bytes().rstrip().endswith(b"%%EOF"))
 
 
 if __name__ == "__main__":

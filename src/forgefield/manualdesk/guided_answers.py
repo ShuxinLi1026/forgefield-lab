@@ -11,37 +11,37 @@ from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from .rag import DocumentRAG
+from .manual_index import DocumentRAG
 
 logger = logging.getLogger(__name__)
 
 AGENT_INSTRUCTIONS = (
-    "You are an industrial documents assistant. Use the document knowledge base for facts about "
-    "uploaded materials, and the numerical tool for conversions. If a conversion depends on a "
-    "value in a document, query the knowledge base first and send the reported value and requested "
-    "unit to the numerical tool in a later step. Treat the general information tool as simulated "
-    "information. If the sources do not contain a requested fact, say so. Reply in the language "
-    "of the question."
+    "You are the ForgeField Manual Desk assistant. Use lookup_manual_sections for facts about "
+    "uploaded materials and convert_engineering_reading for conversions. If a conversion depends "
+    "on a value in a document, look up the value first and send it with the requested unit to the "
+    "conversion tool in a later step. Treat consult_training_reference results as simulated "
+    "information. If the sources do not contain a requested fact, say so. Reply in the language of "
+    "the question."
 )
 
 
 @tool
-def search_for_general_information(query: str) -> str:
+def consult_training_reference(topic: str) -> str:
     """Simulate a search for broad industrial information beyond the uploaded documents."""
-    text = query.lower()
+    text = topic.lower()
     if "eaf" in text and "temperature" in text:
         return "Sim:EAF Mn alloy temps 1400-1600°C."
     if "ppe" in text and "furnace" in text:
         return "Sim:PPE furnace:hard hats,shields,heat-gear,boots,respirators."
     if "manganese alloy" in text and "uses" in text:
         return "Sim:Mn alloys in steel(deoxidizers,alloying)&cast iron."
-    return f"Sim search for '{query}':General info..."
+    return f"Sim search for '{topic}':General info..."
 
 
 @tool
-def analyze_numerical_parameters(parameter_query: str) -> str:
+def convert_engineering_reading(reading: str) -> str:
     """Convert C to/from F or bar/psi/kPa/mbar, or explain a supported industrial value."""
-    text = parameter_query.lower()
+    text = reading.lower()
     celsius = re.search(r"(-?\d+\.?\d*)\s*°?c", text)
     fahrenheit = re.search(r"(-?\d+\.?\d*)\s*°?f", text)
     if celsius and ("to f" in text or "fahrenheit" in text):
@@ -69,22 +69,22 @@ def analyze_numerical_parameters(parameter_query: str) -> str:
         return "35MW high power, EAFs."
     if "10" in text and "mg/nm" in text:
         return "10mg/Nm³ emission limit particulates."
-    return f"Num.analysis for '{parameter_query}':No rule."
+    return f"Num.analysis for '{reading}':No rule."
 
 
 class DocumentAgent:
     def __init__(self, rag: DocumentRAG, model=None):
         @tool
-        def query_document_knowledge_base(query: str) -> str:
+        def lookup_manual_sections(question: str) -> str:
             """Look up a specific fact, limit, procedure, or specification in the uploaded documents and images."""
-            result = rag.query(query)
+            result = rag.answer_from_index(question)
             if "error" in result:
                 return f"Err KB:{result['error']}"
             sources = [Path(chunk.metadata.get("source", "?")).name
                        for chunk in result["source_documents"][:2]]
             return f"{result['result'][:1000]} (Srcs:{', '.join(sources) or 'N/A'})"
 
-        self.tools = [query_document_knowledge_base, search_for_general_information, analyze_numerical_parameters]
+        self.tools = [lookup_manual_sections, consult_training_reference, convert_engineering_reading]
         if model is None:
             model = ChatOllama(model=rag.chat_model, temperature=0, reasoning=False)
         runnable = model.bind_tools(self.tools)
