@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
-import random
+from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
+from hashlib import blake2b
 from pathlib import Path
+from random import Random
 from typing import Any
-from uuid import uuid4
+
+from numpy.random import Generator, default_rng
 
 
 @dataclass(frozen=True)
@@ -48,11 +52,20 @@ HAZARDS = (
 
 Record = dict[str, Any]
 
+EQUIPMENT_NAMES = {
+    "EAF": "EAF", "CRUSH": "Crusher", "REF": "Refinery",
+    "BOILER": "Boiler", "GASCLN": "Gas Cleaner",
+}
+
 
 @dataclass(frozen=True)
 class Equipment:
     tag: str
     kind: str
+
+    @property
+    def name(self) -> str:
+        return EQUIPMENT_NAMES[self.kind]
 
 
 @dataclass
@@ -60,12 +73,26 @@ class SiteRun:
     site: Site
     root: Path
     inventory: list[Record]
+    seed: int
+    as_of: datetime
+    rng: Random = field(init=False)
+    np_rng: Generator = field(init=False)
     equipment: list[Equipment] = field(default_factory=list)
     alarms: list[Record] = field(default_factory=list)
     downtime: list[Record] = field(default_factory=list)
     maintenance: list[Record] = field(default_factory=list)
     batches: list[Record] = field(default_factory=list)
-    incidents: list[str] = field(default_factory=list)
+    incidents: list[Record] = field(default_factory=list)
+    anomaly_truth: list[Record] = field(default_factory=list)
+    scored_sensors: list[Record] = field(default_factory=list)
+    latest_telemetry: dict[str, list[tuple[str, float, str]]] = field(default_factory=dict)
+    _id_sequences: Counter[str] = field(default_factory=Counter)
+    _used_ids: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        namespace = f"{self.seed}:{self.code}".encode()
+        self.rng = Random(int.from_bytes(blake2b(namespace, person=b"foundry-python").digest()))
+        self.np_rng = default_rng(int.from_bytes(blake2b(namespace, person=b"foundry-numpy").digest()))
 
     @property
     def code(self) -> str:
@@ -101,10 +128,17 @@ class SiteRun:
         return f"{self.code}-{area}-{prefix}{number}"
 
     def event_id(self, prefix: str) -> str:
-        return f"{prefix}-{self.code}-{uuid4().hex[:8].upper()}"
+        while True:
+            self._id_sequences[prefix] += 1
+            source = f"{self.seed}:{self.as_of.isoformat()}:{self.code}:{prefix}:{self._id_sequences[prefix]}"
+            suffix = blake2b(source.encode(), digest_size=4, person=b"foundry-id").hexdigest().upper()
+            identifier = f"{prefix}-{self.code}-{suffix}"
+            if identifier not in self._used_ids:
+                self._used_ids.add(identifier)
+                return identifier
 
     def random_tag(self) -> str:
-        return random.choice(self.equipment).tag
+        return self.rng.choice(self.equipment).tag
 
 
 def sensor_tag(equipment_tag: str, key: str, index: int = 1) -> str:

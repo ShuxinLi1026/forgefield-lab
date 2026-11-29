@@ -1,8 +1,9 @@
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pandas as pd
 from gradio import Chatbot
@@ -19,12 +20,15 @@ from forgefield.timeseries_analysis import (
     isolation_forest,
     strong_pairs,
 )
+from forgefield.trend_store import UPLOAD_ALIAS, TrendSession
 from forgefield.trenddesk import (
+    TrendConversation,
     TrendEvent,
     answer_trend_question,
     build_trend_workspace,
     create_trend_agent,
     main,
+    stage_trend_input,
     stream_trend_events,
 )
 
@@ -167,18 +171,25 @@ class TrendDeskTests(unittest.TestCase):
         with patch.object(agent, "run", return_value=iter([FinalAnswerStep(output=responses[-1].content)])):
             self.assertEqual(list(stream_trend_events(agent, query, reset=True)), responses[-1:])
         with (
+            tempfile.TemporaryDirectory() as temporary,
             patch("forgefield.trenddesk.create_trend_agent", return_value=agent) as create,
             patch("forgefield.trenddesk.stream_trend_events", return_value=responses) as stream,
         ):
-            updates = list(answer_trend_question(query, [], str(CSV), "example-model"))
-        self.assertIn(CSV.as_posix(), updates[0][0][0].content)
-        self.assertEqual([len(history) for history, _, _ in updates], [1, 2, 3])
-        self.assertIsNone(updates[-1][2])
+            session = TrendConversation(Path(temporary))
+            staged, status = stage_trend_input(str(CSV), session)
+            self.assertIs(staged, session)
+            self.assertIn(CSV.name, status)
+            updates = list(answer_trend_question(query, session, "example-model"))
+        self.assertEqual(updates[0][0][0].content, query)
+        self.assertEqual([len(history) for history, _, _, _ in updates], [1, 2, 3])
+        self.assertIs(updates[-1][2], session)
         self.assertIn(responses[-1].content, updates[-1][0][-1].content)
         chatbot = next(block for block in ui.blocks.values() if isinstance(block, Chatbot))
         self.assertEqual(len(chatbot.postprocess(updates[-1][0]).root), 3)
-        create.assert_called_once_with("example-model")
+        create.assert_called_once_with("example-model", run=ANY)
         self.assertIn(query, stream.call_args.args[1])
+        self.assertIn(UPLOAD_ALIAS, stream.call_args.args[1])
+        self.assertNotIn(CSV.as_posix(), stream.call_args.args[1])
 
     def test_cli_new_arguments_reach_both_entry_points(self):
         with (
@@ -193,3 +204,109 @@ class TrendDeskTests(unittest.TestCase):
             build.return_value.launch.assert_called_once_with(
                 server_name="127.0.0.1", server_port=7861, share=True
             )
+
+    def test_interleaved_sessions_keep_history_data_and_old_reports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            alpha = TrendConversation(root / "trends")
+            beta = deepcopy(alpha)
+            self.assertNotEqual(alpha.data.id, beta.data.id)
+            source_beta = root / "second.csv"
+            sample = pd.read_csv(CSV)
+            sample.assign(x=sample["x"] + 1000).to_csv(source_beta, index=False)
+            calls = []
+
+            def respond(run, task, *, reset):
+                calls.append((run.session.id, task))
+                tools = trend_tools.TrendOperations(run)
+                if run.pending_upload:
+                    self.assertIn(UPLOAD_ALIAS, task)
+                    self.assertIn("Successfully loaded", tools.ingest_measurements(UPLOAD_ALIAS))
+                result = tools.chart_period_average("D", ["x"])
+                self.assertTrue(result.startswith("Aggregated time series plot saved to: "), result)
+                yield TrendEvent("Plot Generated", result.split(" saved to: ", 1)[1])
+                yield TrendEvent("Final Answer", f"Average x is {run.read()['x'].mean()}.")
+
+            def run_answer(session, question):
+                final = list(answer_trend_question(question, session, "example-model"))[-1]
+                outputs = final[0]
+                return Path(outputs[-2].content), outputs[-1].content
+
+            with (
+                patch("forgefield.trenddesk.create_trend_agent", side_effect=lambda model, *, run: run),
+                patch("forgefield.trenddesk.stream_trend_events", side_effect=respond),
+            ):
+                stage_trend_input(str(CSV), alpha)
+                chart_a, first_a = run_answer(alpha, "Alpha first question")
+                original_html = chart_a.read_bytes()
+                active_a = alpha.data.active.path
+                stage_trend_input(str(source_beta), beta)
+                chart_b, first_b = run_answer(beta, "Beta private question")
+                followup_a, later_a = run_answer(alpha, "Plot it again")
+                self.assertEqual(alpha.data.active.path, active_a)
+                self.assertIn("35.5", first_a)
+                self.assertIn("1035.5", first_b)
+                self.assertEqual(first_a, later_a)
+                self.assertEqual(len({chart_a, chart_b, followup_a}), 3)
+                self.assertEqual(chart_a.read_bytes(), original_html)
+                self.assertIn(b"Plotly.newPlot", original_html)
+                self.assertEqual(chart_a.parent.parent.parent, followup_a.parent.parent.parent)
+                self.assertTrue(chart_b.is_relative_to(beta.data.directory))
+                self.assertIn("Alpha first question", calls[-1][1])
+                self.assertIn("Average x is 35.5", calls[-1][1])
+                self.assertNotIn("Beta private question", calls[-1][1])
+                self.assertNotIn("1035.5", calls[-1][1])
+                self.assertIn("Active dataset:", alpha.dataset_status())
+
+                tools = trend_tools.TrendOperations(alpha.data.start_run())
+                self.assertIn("Only a CSV uploaded", tools.ingest_measurements(str(beta.data.active.path)))
+                _, rejected = stage_trend_input(str(beta.data.active.path), alpha)
+                self.assertIn("outside Trend Desk session storage", rejected)
+                self.assertIsNone(alpha.data.pending)
+                stage_trend_input(str(source_beta), alpha)
+                switched, new_a = run_answer(alpha, "Load the replacement")
+                self.assertIn("1035.5", new_a)
+                self.assertNotEqual(switched.parent.parent.parent, chart_a.parent.parent.parent)
+                self.assertEqual(chart_a.read_bytes(), original_html)
+
+    def test_failed_replacement_cannot_plot_the_previous_dataset_as_the_new_one(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            session = TrendConversation(root / "trends")
+            stage_trend_input(str(CSV), session)
+            tools = trend_tools.TrendOperations(session.data.start_run())
+            self.assertIn("Successfully loaded", tools.ingest_measurements(UPLOAD_ALIAS))
+            original = session.data.active
+            invalid = root / "invalid.csv"
+            invalid.write_text("not_time,x\n2025-01-01,5\n", encoding="utf-8")
+            stage_trend_input(str(invalid), session)
+            tools = trend_tools.TrendOperations(session.data.start_run())
+            self.assertIn("load the newly uploaded csv", tools.chart_period_average().lower())
+            self.assertIn("Available columns", tools.ingest_measurements(UPLOAD_ALIAS))
+            self.assertEqual(session.data.active, original)
+            self.assertIn("load the newly uploaded csv", tools.chart_period_average().lower())
+            stage_trend_input(None, session)
+            self.assertIn("plot saved to", tools.chart_period_average())
+            self.assertEqual(session.data.active, original)
+
+    def test_headless_scope_cannot_read_browser_data_or_the_shared_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workbook = load_csv(CSV)
+            old = root / "legacy.pkl"
+            workbook.to_pickle(old)
+            with patch.object(trend_tools, "LEGACY_ACTIVE_CACHE", old):
+                browser = TrendConversation(root / "trends")
+                stage_trend_input(str(CSV), browser)
+                trend_tools.TrendOperations(browser.data.start_run()).ingest_measurements(UPLOAD_ALIAS)
+                first = TrendSession(root / "trends", web=False).start_run()
+                second = TrendSession(root / "trends", web=False).start_run()
+                tools = trend_tools.TrendOperations(first)
+                fresh_tools = trend_tools.TrendOperations(second)
+                self.assertIn("load data first", tools.chart_period_average())
+                self.assertIn("outside Trend Desk session storage", tools.ingest_measurements(str(browser.data.active.path)))
+                self.assertIn("Successfully loaded", tools.ingest_measurements(str(CSV)))
+                self.assertIn("load data first", fresh_tools.chart_period_average())
+                self.assertIn("outside Trend Desk session storage", fresh_tools.ingest_measurements(str(first.session.active.path)))
+                chart_path = Path(tools.chart_period_average(measurements=["x"]).split(" saved to: ", 1)[1])
+                self.assertTrue(chart_path.is_relative_to(first.session.directory))

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "series_metadata": ["events/series-metadata.json", "events/series-demo-b-metadata.json"],
+  "events": "events/events.json",
+  "manuals": [
+    {
+      "plant_id": "DEMO-A",
+      "equipment_id": "P-101",
+      "file": "documents/sop-a.md",
+      "section": "测试上限",
+      "identity_section": "适用范围"
+    }
+  ]
+}

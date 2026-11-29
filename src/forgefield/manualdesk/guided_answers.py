@@ -3,7 +3,7 @@
 import logging
 import re
 from collections.abc import Iterator
-from pathlib import Path
+from decimal import Decimal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
@@ -11,7 +11,7 @@ from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from .manual_index import DocumentRAG
+from .manual_index import DocumentRAG, final_answer_text, format_answer
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +38,18 @@ def consult_training_reference(topic: str) -> str:
     return f"Sim search for '{topic}':General info..."
 
 
+def _decimal_reading(value: Decimal) -> str:
+    text = format(value.normalize(), "f")
+    return text if "." in text else f"{text}.0"
+
+
 @tool
 def convert_engineering_reading(reading: str) -> str:
     """Convert C to/from F or bar/psi/kPa/mbar, or explain a supported industrial value."""
-    text = reading.lower()
-    celsius = re.search(r"(-?\d+\.?\d*)\s*°?c", text)
-    fahrenheit = re.search(r"(-?\d+\.?\d*)\s*°?f", text)
+    text = reading.lower().replace("−", "-")
+    number = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
+    celsius = re.search(rf"{number}\s*°?c\b", text)
+    fahrenheit = re.search(rf"{number}\s*°?f\b", text)
     if celsius and ("to f" in text or "fahrenheit" in text):
         value = float(celsius.group(1))
         return f"{value}°C is {value * 9 / 5 + 32:.1f}°F."
@@ -51,18 +57,18 @@ def convert_engineering_reading(reading: str) -> str:
         value = float(fahrenheit.group(1))
         return f"{value}°F is {(value - 32) * 5 / 9:.1f}°C."
 
-    # Keep the unsigned pressure pattern from the reference release.
-    pressure = re.search(r"(\d+\.?\d*)\s*(bar|psi|kpa|mbar)", text)
+    pressure = re.search(rf"{number}\s*(mbar|bar|psi|kpa)\b", text)
     if pressure:
-        value = float(pressure.group(1))
+        value = Decimal(pressure.group(1))
+        shown = _decimal_reading(value)
         unit = pressure.group(2)
         if unit == "bar":
-            return f"{value}bar≈{value * 100:.1f}kPa≈{value * 14.5:.1f}psi.(1bar≈atm)."
+            return f"{shown}bar≈{_decimal_reading(value * 100)}kPa≈{value * Decimal('14.5'):.1f}psi.(1bar≈atm)."
         if unit == "kpa":
-            return f"{value}kPa≈{value / 100:.2f}bar≈{value * 0.145:.2f}psi.(101.3kPa≈atm)."
+            return f"{shown}kPa≈{_decimal_reading(value / 100)}bar≈{value * Decimal('0.145'):.2f}psi.(101.3kPa≈atm)."
         if unit == "psi":
-            return f"{value}psi≈{value / 14.5:.2f}bar≈{value * 6.89:.2f}kPa.(Tires~30-40psi)."
-        return f"{value}mbar={value / 10:.1f}kPa.(Neg mbar=vacuum)."
+            return f"{shown}psi≈{value / Decimal('14.5'):.2f}bar≈{value * Decimal('6.89'):.2f}kPa.(Tires~30-40psi)."
+        return f"{shown}mbar={_decimal_reading(value / 10)}kPa.(Neg mbar=vacuum)."
     if "1600" in text and "°c" in text:
         return "1600°C very high, EAF smelting."
     if "35" in text and "mw" in text:
@@ -77,12 +83,7 @@ class DocumentAgent:
         @tool
         def lookup_manual_sections(question: str) -> str:
             """Look up a specific fact, limit, procedure, or specification in the uploaded documents and images."""
-            result = rag.answer_from_index(question)
-            if "error" in result:
-                return f"Err KB:{result['error']}"
-            sources = [Path(chunk.metadata.get("source", "?")).name
-                       for chunk in result["source_documents"][:2]]
-            return f"{result['result'][:1000]} (Srcs:{', '.join(sources) or 'N/A'})"
+            return format_answer(rag.answer_from_index(question))
 
         self.tools = [lookup_manual_sections, consult_training_reference, convert_engineering_reading]
         if model is None:
@@ -119,10 +120,14 @@ class DocumentAgent:
                             )
                             yield {"role": "assistant", "content": calls, "metadata": {"title": "Tool calls"}}
                         elif isinstance(message, ToolMessage):
-                            yield {"role": "assistant", "content": str(message.content)[:300],
+                            content = str(message.content)
+                            if message.name != "lookup_manual_sections":
+                                content = content[:300]
+                            yield {"role": "assistant", "content": content,
                                    "metadata": {"title": f"Tool output · {message.name}"}}
-                        elif isinstance(message, AIMessage) and message.text:
-                            yield {"role": "assistant", "content": message.text}
+                        elif isinstance(message, AIMessage):
+                            answer = final_answer_text(message.text)
+                            yield {"role": "assistant", "content": answer or "The model returned no final answer."}
         except Exception as error:
             logger.exception("Document agent failed")
             yield {"role": "assistant", "content": f"❌ Agent error: {error}"}

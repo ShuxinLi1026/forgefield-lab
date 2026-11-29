@@ -836,6 +836,7 @@ manuals = [
     { name = "transformers" },
 ]
 simulation = [
+    { name = "lxml" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "openpyxl" },
@@ -867,6 +868,7 @@ requires-dist = [
     { name = "langchain-milvus", marker = "extra == 'manuals'", specifier = ">=0.4,<1" },
     { name = "langchain-ollama", marker = "extra == 'manuals'", specifier = ">=1,<2" },
     { name = "langgraph", marker = "extra == 'manuals'", specifier = ">=1,<2" },
+    { name = "lxml", marker = "extra == 'simulation'", specifier = ">=5,<7" },
     { name = "matplotlib", marker = "extra == 'simulation'", specifier = ">=3.8,<4" },
     { name = "milvus-lite", marker = "extra == 'local-vectors'", specifier = ">=3.2,<4" },
     { name = "numpy", marker = "extra == 'simulation'", specifier = ">=1.26,<3" },

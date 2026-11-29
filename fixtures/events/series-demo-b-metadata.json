@@ -1,0 +1,12 @@
+{
+  "source": "events/series-demo-b.csv",
+  "plant_id": "DEMO-B",
+  "equipment_id": "P-101",
+  "timestamp_column": "timestamp",
+  "time_convention": "naive_local",
+  "signal_column": "spike",
+  "signal_unit": "演示刻度",
+  "event_links": [
+    {"timestamp": "2025-01-02 11:00:00", "event_id": "EV-B-001"}
+  ]
+}
