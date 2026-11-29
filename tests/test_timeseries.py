@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from industrial_agents.timeseries import daily_means, load_csv, summarize
+from forgefield.timeseries import daily_means, load_csv, summarize
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"

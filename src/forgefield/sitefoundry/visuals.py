@@ -11,11 +11,11 @@ from PIL import Image, ImageDraw, ImageFont
 from reportlab.platypus import Image as PDFImage
 from reportlab.platypus import Spacer
 
-from .model import Equipment, PlantRun, sensor_tag
+from .model import Equipment, SiteRun, sensor_tag
 from .reports import text, write_pdf
 
 
-FOLDER = "Diagrams_Visuals"
+FOLDER = "site_views"
 
 
 def _draw_card(path: Path, title: str, lines: list[str]) -> None:
@@ -41,16 +41,16 @@ def _draw_card(path: Path, title: str, lines: list[str]) -> None:
     image.save(path)
 
 
-def _generate_pid(run: PlantRun, date: str) -> None:
+def _write_flow_overview(run: SiteRun, date: str) -> None:
     crusher = next(e.tag for e in run.equipment if e.kind == "Crusher")
     furnace = next(e.tag for e in run.equipment if e.kind == "EAF")
-    silo = run.equipment_tag("RMH", "SILO")
-    conveyor = run.equipment_tag("RMH", "CONV")
+    silo = run.equipment_tag("YRD", "SILO")
+    conveyor = run.equipment_tag("YRD", "CONV")
     weight = sensor_tag(conveyor, "W")
     figure = Figure(figsize=(7, 5))
     chart = figure.subplots()
     chart.set(xlim=(0, 10), ylim=(0, 7), xticks=[], yticks=[],
-              title=f"Simplified PFD: {run.code} Raw Material Input")
+              title=f"{run.code} Material Intake Flow")
     chart.add_patch(Rectangle((1, 3), 2, 3, edgecolor="black", facecolor="lightgray"))
     chart.add_patch(Polygon(((3.5, 4.5), (4.5, 5.5), (5.5, 4.5), (4.5, 3.5)),
                             edgecolor="black", facecolor="lightblue"))
@@ -64,16 +64,16 @@ def _generate_pid(run: PlantRun, date: str) -> None:
     ):
         chart.text(x, y, label, ha="center", va="center", fontsize=8)
 
-    path = run.path(FOLDER, f"{run.code}_PID_RawMat_{date}.pdf")
+    path = run.path(FOLDER, f"{run.code}-flow-overview-{date}.pdf")
     with BytesIO() as image:
         figure.savefig(image, format="png", bbox_inches="tight", backend="agg")
         image.seek(0)
         write_pdf(path, [
-            text(f"P&ID Excerpt - {run.code} - Raw Material to EAF", "h1"),
+            text(f"Material Intake Flow Overview - {run.code}", "h1"),
             Spacer(1, 12), PDFImage(image, width=440, height=320),
             text(f"Figure 1: Simplified Process Flow Diagram for {silo} -> {crusher} -> {furnace}.", "Italic"),
         ])
-    run.add_file(path, "Simplified P&ID/PFD for Raw Material Handling.", date,
+    run.add_file(path, "Simplified P&ID/PFD for the Feed Yard.", date,
                  tags=[silo, crusher, furnace, conveyor, weight])
 
 
@@ -107,7 +107,7 @@ def _hmi_measurements(equipment: Equipment) -> list[str]:
     return [f"{sensor_tag(tag, key, index)}: {value} {unit}" for key, index, value, unit in values]
 
 
-def _generate_hmi(run: PlantRun, equipment: Equipment) -> None:
+def _write_console_view(run: SiteRun, equipment: Equipment) -> None:
     now = datetime.now()
     tag = equipment.tag
     status = random.choice(("RUNNING", "IDLE", "ALARM", "MAINTENANCE"))
@@ -123,30 +123,30 @@ def _generate_hmi(run: PlantRun, equipment: Equipment) -> None:
         links["ActiveAlarmID"].append(alarm)
     elif status == "MAINTENANCE":
         order = random.choice(run.maintenance)["MWO_ID"]
-        content.append(f"Under Maintenance (MWO: {order.rsplit('-', 1)[-1]})")
+        content.append(f"Under Maintenance (Service order: {order.rsplit('-', 1)[-1]})")
         links["MWO_ID"].append(order)
     else:
         content.append("Active Alarms: None")
-    path = run.path(FOLDER, f"{tag}_HMI_Snapshot_{now:%Y%m%d%H%M%S}.png")
-    _draw_card(path, f"HMI: {tag} Status - {now:%H:%M:%S}", content)
-    run.add_file(path, f"Simulated HMI snapshot for {tag}.", f"{now:%Y-%m-%d %H:%M:%S}", tags=[tag], links=links)
+    path = run.path(FOLDER, f"{tag}-console-view-{now:%Y%m%d%H%M%S}.png")
+    _draw_card(path, f"{tag} Equipment Console - {now:%H:%M:%S}", content)
+    run.add_file(path, f"Simulated operator console for {tag}.", f"{now:%Y-%m-%d %H:%M:%S}", tags=[tag], links=links)
 
 
-def generate_visuals(run: PlantRun) -> None:
+def write_site_views(run: SiteRun) -> None:
     date = f"{datetime.now():%Y%m%d}"
-    _generate_pid(run, date)
+    _write_flow_overview(run, date)
     equipment = [e for e in run.equipment if e.kind in ("EAF", "Crusher", "Refinery", "Boiler")]
     for item in random.sample(equipment, min(3, len(equipment))):
-        _generate_hmi(run, item)
+        _write_console_view(run, item)
 
-    area = random.choice(list(run.plant.areas))
+    area = random.choice(list(run.site.areas))
     order = random.choice(run.maintenance)["MWO_ID"]
     inspector = random.choice(("Shift Supervisor", "Safety Officer"))
     gas_sensor = sensor_tag(f"{run.code}-{area}-AREA", "A")
-    path = run.path(FOLDER, f"{run.code}_Safety_Checklist_{date}.png")
-    _draw_card(path, "Safety Checklist", [
+    path = run.path(FOLDER, f"{run.code}-inspection-card-{date}.png")
+    _draw_card(path, "Shift Inspection Card", [
         f"DAILY SAFETY INSPECTION - {run.code}", f"Date: {date}",
-        f"Inspector: {inspector}", f"Area: {run.plant.areas[area]} ({area})", "---",
+        f"Inspector: {inspector}", f"Area: {run.site.areas[area]} ({area})", "---",
         "[X] Emergency exits clear", f"[X] Fire extinguishers checked (Tag: FE-{area}-01)",
         f"[ ] PPE stock levels adequate (Action: Restock gloves - Ref: {order.rsplit('-', 1)[-1]})",
         "[X] Walkways clear of obstructions", f"[X] Gas detection system online (Tag: {gas_sensor})",

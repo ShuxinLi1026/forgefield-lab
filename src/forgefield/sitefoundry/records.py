@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .model import ROLES, Equipment, PlantRun, Record, present_values, sensor_tag, write_json
+from .model import ROLES, Equipment, Record, SiteRun, present_values, sensor_tag, write_json
 
 
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -51,21 +51,21 @@ def _measurements(key: str, mean: float, deviation: float, count: int) -> np.nda
     return np.maximum(values, 0)
 
 
-def generate_sensor_data(run: PlantRun, days: int = 7, interval_minutes: int = 15) -> None:
+def write_telemetry(run: SiteRun, days: int = 7, interval_minutes: int = 15) -> None:
     specs = {
-        "RMH": ("CRUSH", "Crusher"), "REF": ("REF", "Refinery"),
-        "CLN": ("GASCLN", "GasCleaner"), "UTR": ("BOILER", "Boiler"),
+        "YRD": ("CRUSH", "Crusher"), "RFL": ("REF", "Refinery"),
+        "FUM": ("GASCLN", "GasCleaner"), "SRV": ("BOILER", "Boiler"),
     }
     end = datetime.now()
     start = end - timedelta(days=days)
     date_range = _date_range(start, end)
     timestamps = pd.date_range(start, end, freq=f"{interval_minutes}min")
 
-    for area in run.plant.areas:
-        if area == "SMT":
+    for area in run.site.areas:
+        if area == "MLT":
             run.equipment.extend(
                 Equipment(run.equipment_tag(area, "EAF", number), "EAF")
-                for number in range(1, run.plant.furnace_count + 1)
+                for number in range(1, run.site.furnace_count + 1)
             )
         elif area in specs:
             prefix, kind = specs[area]
@@ -88,8 +88,8 @@ def generate_sensor_data(run: PlantRun, days: int = 7, interval_minutes: int = 1
             sensor_tags.append(tag)
 
         table = pd.DataFrame(columns)
-        name = f"{equipment.tag}_sensor_data_{date_range}"
-        csv_file = run.path("Sensor_Data", f"{name}.csv")
+        name = f"{equipment.tag}-telemetry-{date_range}"
+        csv_file = run.path("telemetry", f"{name}.csv")
         xlsx_file = csv_file.with_suffix(".xlsx")
         table.to_csv(csv_file, index=False)
         write_excel(xlsx_file, table)
@@ -98,7 +98,7 @@ def generate_sensor_data(run: PlantRun, days: int = 7, interval_minutes: int = 1
             run.add_file(path, description, date_range, tags=[equipment.tag])
 
 
-def _alarms(run: PlantRun, start: datetime, days: int) -> list[Record]:
+def _alarms(run: SiteRun, start: datetime, days: int) -> list[Record]:
     alarm_types = (
         "High Temperature", "Low Pressure", "Power Fluctuation", "Equipment Offline",
         "High CO Level", "Low Flow", "Vibration High", "Leak Detected",
@@ -111,7 +111,7 @@ def _alarms(run: PlantRun, start: datetime, days: int) -> list[Record]:
         acknowledged = priority != "Critical" and random.choice((True, False))
         timestamp = start + timedelta(days=random.randrange(days), seconds=random.randint(0, 86400))
         alarms.append({
-            "AlarmID": run.event_id("ALM"), "Timestamp": timestamp.strftime(TIME_FORMAT),
+            "AlarmID": run.event_id("SIG"), "Timestamp": timestamp.strftime(TIME_FORMAT),
             "EquipmentTag": tag, "AlarmType": kind, "Priority": priority,
             "Message": f"{priority} priority: {kind} detected on {tag}.",
             "Acknowledged": acknowledged,
@@ -121,7 +121,7 @@ def _alarms(run: PlantRun, start: datetime, days: int) -> list[Record]:
     return alarms
 
 
-def _downtime(run: PlantRun, start: datetime, days: int) -> list[Record]:
+def _downtime(run: SiteRun, start: datetime, days: int) -> list[Record]:
     reasons = (
         "Unplanned Maintenance", "Planned Maintenance", "Equipment Failure", "Operator Error",
         "No Raw Material", "Utility Outage", "Safety Stop",
@@ -134,7 +134,7 @@ def _downtime(run: PlantRun, start: datetime, days: int) -> list[Record]:
     ]
     linked_alarms = random.sample(possible_alarms, min(count // 2, len(possible_alarms)))
     for index in range(count):
-        event_id = run.event_id("DWT")
+        event_id = run.event_id("INT")
         if index < len(linked_alarms):
             alarm = linked_alarms[index]
             alarm["TriggeredDowntimeID"] = event_id
@@ -159,7 +159,7 @@ def _downtime(run: PlantRun, start: datetime, days: int) -> list[Record]:
     return events
 
 
-def _maintenance(run: PlantRun, start: datetime, days: int) -> list[Record]:
+def _maintenance(run: SiteRun, start: datetime, days: int) -> list[Record]:
     actions = ("Repair", "Replace Component", "Inspect", "Calibrate", "Clean", "Lubricate", "Install Upgrade", "Troubleshoot")
     technicians = ("J. Olsen", "M. Hansen", "L. Pedersen", "A. Nilsen", "S. Eriksen", "T. Nguyen")
     parts = (
@@ -180,7 +180,7 @@ def _maintenance(run: PlantRun, start: datetime, days: int) -> list[Record]:
     random.shuffle(linked)
     entries = []
     for index in range(count):
-        work_order = run.event_id("MWO")
+        work_order = run.event_id("SVC")
         alarm_id = downtime_id = None
         event = linked[index] if index < len(linked) else None
         if event is None:
@@ -215,7 +215,7 @@ def _maintenance(run: PlantRun, start: datetime, days: int) -> list[Record]:
     return entries
 
 
-def _batches(run: PlantRun, start: datetime, days: int) -> list[Record]:
+def _batches(run: SiteRun, start: datetime, days: int) -> list[Record]:
     furnaces = [equipment.tag for equipment in run.equipment if equipment.kind == "EAF"]
     batches = []
     for _ in range(random.randint(50, 70)):
@@ -229,7 +229,7 @@ def _batches(run: PlantRun, start: datetime, days: int) -> list[Record]:
             "Flux_CaO_kg": round(random.uniform(200, 500)),
         }
         batches.append({
-            "BatchID": run.event_id("BCH"), "Date": f"{when:%Y-%m-%d}",
+            "BatchID": run.event_id("LOT"), "Date": f"{when:%Y-%m-%d}",
             "AlloyType": alloy, "FurnaceTag": random.choice(furnaces), **raw_material,
             "Energy_kWh": round(random.uniform(25000, 40000) * random.uniform(0.95, 1.05)),
             "TapWeight_tons": round(sum(raw_material.values()) * random.uniform(0.5, 0.7) / 1000 * random.uniform(0.9, 1.1), 2),
@@ -241,12 +241,12 @@ def _batches(run: PlantRun, start: datetime, days: int) -> list[Record]:
     return batches
 
 
-def generate_logs(run: PlantRun, days: int = 90) -> None:
+def write_operations_ledger(run: SiteRun, days: int = 90) -> None:
     end = datetime.now()
     start = end - timedelta(days=days)
     period = _date_range(start, end)
     month = f"{end:%Y%m}"
-    folder = "Operational_Logs"
+    folder = "operations"
     code = run.code
 
     run.alarms = _alarms(run, start, days)
@@ -254,7 +254,7 @@ def generate_logs(run: PlantRun, days: int = 90) -> None:
     run.maintenance = _maintenance(run, start, days)
     run.batches = _batches(run, start, days)
 
-    alarm_file = run.path(folder, f"{code}_AlarmRecords_{period}.json")
+    alarm_file = run.path(folder, f"{code}-signal-history-{period}.json")
     alarm_sheet = alarm_file.with_suffix(".xlsx")
     write_json(alarm_file, run.alarms)
     write_excel(alarm_sheet, run.alarms)
@@ -264,15 +264,15 @@ def generate_logs(run: PlantRun, days: int = 90) -> None:
             "MWO_ID": present_values(run.alarms, "TriggeredMaintenanceID"),
         })
 
-    downtime_file = run.path(folder, f"{code}_DowntimeLog_{period}.xlsx")
+    downtime_file = run.path(folder, f"{code}-interruption-ledger-{period}.xlsx")
     write_excel(downtime_file, run.downtime)
-    run.add_file(downtime_file, "Equipment downtime log.", period, category="Downtime_Logs",
+    run.add_file(downtime_file, "Equipment interruption ledger.", period, category="interruptions",
                  tags=present_values(run.downtime, "EquipmentTag"), links={
                      "AlarmID": present_values(run.downtime, "TriggeringAlarmID"),
                      "MWO_ID": present_values(run.downtime, "RelatedMWO_ID"),
                  })
 
-    maintenance_file = run.path(folder, f"{code}_MaintenanceLog_{month}.xlsx")
+    maintenance_file = run.path(folder, f"{code}-service-orders-{month}.xlsx")
     write_excel(maintenance_file, run.maintenance)
     run.add_file(maintenance_file, f"Maintenance Work Order logs for {month}.", month,
                  tags=present_values(run.maintenance, "EquipmentTag"), links={
@@ -280,7 +280,7 @@ def generate_logs(run: PlantRun, days: int = 90) -> None:
                      "DowntimeID": present_values(run.maintenance, "RelatedDowntimeID"),
                  })
 
-    batch_file = run.path(folder, f"{code}_BatchReports_{month}.xlsx")
+    batch_file = run.path(folder, f"{code}-lot-journal-{month}.xlsx")
     write_excel(batch_file, run.batches)
     run.add_file(batch_file, f"Production batch reports for {month}.", month,
                  tags=present_values(run.batches, "FurnaceTag"))

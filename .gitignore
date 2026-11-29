@@ -3,6 +3,10 @@
 __pycache__/
 *.egg-info/
 outputs/
+/forgefield_runs/
+/forgefield-manual-index/
+/foundry_runs/
+# Data created by builds before the rename
 /itisa/data/
 /itisa/results/
 /manganese_alloys_plant_data/

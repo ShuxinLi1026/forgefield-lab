@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "industrial-agents-repro"
+name = "forgefield-lab"
 version = "0.1.0"
-description = "Local industrial time series and document agents with a synthetic dataset generator"
+description = "ForgeField Lab tools for measurements, manuals, and simulated facilities"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "pandas>=2.2,<3",
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-itisa = [
+trends = [
     "gradio>=5.49,<6",
     "numpy>=1.26,<3",
     "ollama>=0.5,<1",
@@ -22,7 +22,7 @@ itisa = [
     "smolagents[litellm]>=1.26,<2",
     "statsmodels>=0.14,<1",
 ]
-idoca = [
+manuals = [
     "chromadb>=1,<2",
     "docling[vlm]>=2.154,<2.155",
     "faiss-cpu>=1.9,<2",
@@ -38,7 +38,7 @@ idoca = [
     "pymilvus>=3,<4",
     "transformers>=4.57,<6",
 ]
-generator = [
+simulation = [
     "matplotlib>=3.8,<4",
     "numpy>=1.26,<3",
     "openpyxl>=3.1,<4",
@@ -47,16 +47,16 @@ generator = [
     "python-pptx>=1,<2",
     "reportlab>=4,<5",
 ]
-milvus-local = [
+local-vectors = [
     "milvus-lite>=3.2,<4",
     "pymilvus>=3,<4",
 ]
 
 [project.scripts]
-industrial-series = "industrial_agents.cli:main"
-industrial-itisa = "industrial_agents.itisa:main"
-industrial-idoca = "industrial_agents.idoca.__main__:main"
-industrial-generate = "industrial_agents.generator:main"
+forgefield-report = "forgefield.daily_report:main"
+forgefield-trends = "forgefield.trenddesk:main"
+forgefield-manuals = "forgefield.manualdesk.__main__:main"
+forgefield-simulate = "forgefield.sitefoundry:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

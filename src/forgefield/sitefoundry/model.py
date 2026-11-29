@@ -9,36 +9,32 @@ from uuid import uuid4
 
 
 @dataclass(frozen=True)
-class Plant:
+class Site:
     code: str
-    location: str
+    name: str
     furnace_count: int
     areas: dict[str, str]
 
-    @property
-    def name(self) -> str:
-        return f"Eramet Norway {self.location}"
 
-
-_AREA_NAMES = {
-    "RMH": "Raw Material Handling",
-    "SMT": "Smelting",
-    "REF": "Refining",
-    "CST": "Casting",
-    "CLN": "Gas Cleaning",
-    "UTR": "Utilities & Recovery",
-    "SLG": "Slag Processing",
-    "LAB": "Laboratory",
-    "MNT": "Maintenance Workshop",
-    "WHS": "Warehouse",
+AREA_NAMES = {
+    "YRD": "Feed Yard",
+    "MLT": "Melt Shop",
+    "RFL": "Refining Line",
+    "POUR": "Pouring and Casting",
+    "FUM": "Fume Treatment",
+    "SRV": "Site Utilities",
+    "RES": "Residual Materials",
+    "QA": "Assay Lab",
+    "WRK": "Maintenance Shop",
+    "STO": "Materials Storage",
 }
 
-PLANTS = {
-    code: Plant(code, location, furnaces, {area: _AREA_NAMES[area] for area in areas.split()})
-    for code, location, furnaces, areas in (
-        ("ENP", "Porsgrunn", 2, "RMH SMT REF CST CLN UTR LAB MNT WHS"),
-        ("ENS", "Sauda", 2, "RMH SMT REF CLN UTR LAB MNT"),
-        ("ENK", "Kvinesdal", 1, "RMH SMT CLN UTR SLG LAB MNT"),
+SITES = {
+    code: Site(code, name, furnaces, {area: AREA_NAMES[area] for area in areas.split()})
+    for code, name, furnaces, areas in (
+        ("RVM", "Rivermere Works", 2, "YRD MLT RFL POUR FUM SRV QA WRK STO"),
+        ("RGH", "Ridgehaven Works", 2, "YRD MLT RFL FUM SRV QA WRK"),
+        ("BXC", "Baycross Works", 1, "YRD MLT FUM SRV RES QA WRK"),
     )
 }
 ROLES = (
@@ -60,8 +56,8 @@ class Equipment:
 
 
 @dataclass
-class PlantRun:
-    plant: Plant
+class SiteRun:
+    site: Site
     root: Path
     inventory: list[Record]
     equipment: list[Equipment] = field(default_factory=list)
@@ -73,7 +69,7 @@ class PlantRun:
 
     @property
     def code(self) -> str:
-        return self.plant.code
+        return self.site.code
 
     def path(self, folder: str, filename: str) -> Path:
         location = self.root / self.code / folder

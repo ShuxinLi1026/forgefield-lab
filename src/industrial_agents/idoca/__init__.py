@@ -1,1 +1,0 @@
-"""Industrial Documents Analysis Agent."""
