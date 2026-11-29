@@ -45,8 +45,11 @@ def summarize(frame: pd.DataFrame) -> dict:
     }
 
 
-def daily_means(frame: pd.DataFrame, columns: Sequence[str] | None = None) -> pd.DataFrame:
-    """Average the selected numeric columns per day, ignoring missing measurements."""
+def aggregate_means(
+    frame: pd.DataFrame, frequency: str = "D", columns: Sequence[str] | None = None
+) -> pd.DataFrame:
+    """Average the selected numeric measurements per period."""
+    operation = "daily means" if frequency == "D" else "mean aggregation"
     numeric = frame.select_dtypes(include="number")
     if columns is not None:
         unknown = [name for name in columns if name not in frame]
@@ -54,17 +57,22 @@ def daily_means(frame: pd.DataFrame, columns: Sequence[str] | None = None) -> pd
             raise ValueError(f"Unknown columns: {', '.join(unknown)}. Available columns: {', '.join(frame.columns)}")
         nonnumeric = [name for name in columns if name not in numeric]
         if nonnumeric:
-            raise ValueError(f"Daily means require numeric columns: {', '.join(nonnumeric)}")
+            raise ValueError(f"Select numeric columns to compute {operation}: {', '.join(nonnumeric)}")
         if len(columns) != len(set(columns)):
             raise ValueError("Select each column only once.")
         numeric = numeric[list(columns)]
     if not len(numeric.columns):
-        raise ValueError("No numeric columns are available for daily means.")
-    return numeric.resample("D").mean()
+        raise ValueError(f"No numeric columns are available for {operation}.")
+    return numeric.resample(frequency).mean()
 
 
-def write_daily_plot(means: pd.DataFrame, path: str | Path) -> None:
-    """Save one subplot per column, with Plotly bundled for offline viewing."""
+def daily_means(frame: pd.DataFrame, columns: Sequence[str] | None = None) -> pd.DataFrame:
+    """Average the selected numeric columns per day, ignoring missing measurements."""
+    return aggregate_means(frame, "D", columns)
+
+
+def aggregation_figure(means: pd.DataFrame, title: str) -> go.Figure:
+    """Make one Plotly subplot for each aggregated measurement."""
     figure = make_subplots(
         rows=len(means.columns),
         cols=1,
@@ -75,5 +83,10 @@ def write_daily_plot(means: pd.DataFrame, path: str | Path) -> None:
     for row, name in enumerate(means.columns, start=1):
         trace = go.Scatter(x=means.index, y=means[name], name=name, mode="lines+markers")
         figure.add_trace(trace, row=row, col=1)
-    figure.update_layout(title_text="Daily mean by measurement", height=300 * len(means.columns))
-    figure.write_html(path, full_html=True, include_plotlyjs=True)
+    figure.update_layout(title_text=title, height=300 * len(means.columns))
+    return figure
+
+
+def write_daily_plot(means: pd.DataFrame, path: str | Path) -> None:
+    """Save the daily plot with Plotly bundled for offline viewing."""
+    aggregation_figure(means, "Daily mean by measurement").write_html(path)
